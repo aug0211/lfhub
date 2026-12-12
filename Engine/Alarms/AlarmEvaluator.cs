@@ -63,13 +63,15 @@ public static class AlarmEvaluator
     /// <summary>
     /// One alarm-check tick, as AlarmManager.checkAlarms does it. Pure: the
     /// inputs are not modified. <paramref name="timeZone"/> is the phone's and
-    /// decides day and night; <paramref name="mmol"/> only affects the text.
+    /// decides day and night; <paramref name="mmol"/> is the unit the BG thresholds are
+    /// compared in and the text is written in.
     /// </summary>
     public static AlarmEvaluation Evaluate(IReadOnlyList<Alarm> alarms, AlarmConfiguration config,
         AlarmData data, AlarmState state, DateTime nowUtc, TimeZoneInfo timeZone, bool mmol,
         AlarmTextContext? text = null)
     {
         var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        data = data with { Mmol = mmol };
         var s = state.Clone();
         Guid? stopped = null;
         var disable = new List<Guid>();
@@ -212,14 +214,15 @@ public static class AlarmEvaluator
     {
         var reading = data.BgReadings.Count > 0 ? data.BgReadings[^1].Sgv : 0;
         var haveBG = reading > 0;
-        double bg = reading;
+        var bg = data.ToDisplayPrecision(reading);
 
         if (alarm.Type.IsBgBased() && !haveBG) return false;
         if (condition.ChecksOwnBGLimits) return true;
         if (alarm.BelowBG == null && alarm.AboveBG == null) return true;
         if (!haveBG) return false;
 
-        return (alarm.BelowBG, alarm.AboveBG) switch
+        double? Normalize(double? v) => v is { } x ? data.ToDisplayPrecision(x) : null;
+        return (Normalize(alarm.BelowBG), Normalize(alarm.AboveBG)) switch
         {
             ({ } lo, { } hi) => lo < hi ? bg <= lo || bg >= hi : hi <= bg && bg <= lo,
             ({ } lo, null) => bg <= lo,
