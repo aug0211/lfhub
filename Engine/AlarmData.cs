@@ -52,10 +52,11 @@ public sealed record AlarmData
 public static class GlucoseConversion
 {
     public const double MmolToMgdl = 18.01559;
+    public const double MgdlToMmol = 1.0 / MmolToMgdl;
 
     /// Rounds a mg/dL value to the precision it is shown at: whole mg/dL, or one-decimal mmol/L.
     /// Lines picked in mmol/L are stored as fractional mg/dL, so both units need rounding.
     public static double ToDisplayPrecision(double mgdl, bool mmol) => mmol
-        ? Math.Round(mgdl / MmolToMgdl * 10, MidpointRounding.AwayFromZero) / 10
+        ? Math.Round(mgdl * MgdlToMmol * 10, MidpointRounding.AwayFromZero) / 10
         : Math.Round(mgdl, MidpointRounding.AwayFromZero);
 }
