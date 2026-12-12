@@ -19,6 +19,12 @@ internal sealed partial class DeviceStatusState
     /// Observable.alertLastLoopTime (Storage.lastLoopTime moves with it).
     public double? LastLoopTime { get; private set; }
 
+    /// Observable.trioRunningTemp, trioIdleCycle, trioEnactedTime and trioTempRequest, see <see cref="State.LastLoopTime"/>.
+    public (double Start, double End)? TrioRunningTemp { get; private set; }
+    public double? TrioIdleCycle { get; private set; }
+    public double? TrioEnactedTime { get; private set; }
+    public double? TrioTempRequest { get; private set; }
+
     public double? Iob { get; private set; }
     public double? Cob { get; private set; }
     public double? Projected { get; private set; }
@@ -84,13 +90,21 @@ internal sealed partial class DeviceStatusState
         // A pump or loop time from a clock running ahead is not taken as the latest loop.
         var latestPlausible = Swift.Unix(now) + PatientState.FutureToleranceSeconds;
 
+        TrioIdleCycle = State.LastLoopTime.TrioIdleCycle(ds, now);
+        TrioEnactedTime = State.LastLoopTime.TrioEnactedTime(ds);
+        if (State.LastLoopTime.TrioTempRequest(ds) is { } request && request > (TrioTempRequest ?? 0))
+            TrioTempRequest = request;
+        var resolved = State.LastLoopTime.Resolve(ds);
+        if (Max(resolved <= latestPlausible ? resolved : null,
+                State.LastLoopTime.TrioCycleDuringTemp(TrioIdleCycle, TrioRunningTemp, TrioEnactedTime, TrioTempRequest))
+            is { } loopTime && loopTime > (LastLoopTime ?? 0))
+            LastLoopTime = loopTime;
+
         var pump = Swift.Obj(ds, "pump");
         if (pump is not null)
         {
-            if (Swift.IsoPrefix(Swift.Str(pump, "clock")) is { } pumpTime)
+            if (Swift.IsoPrefix(Swift.Str(pump, "clock")) is not null)
             {
-                if (pumpTime > (LastLoopTime ?? 0) && pumpTime <= latestPlausible) LastLoopTime = pumpTime;
-
                 var resolution = PumpReservoirResolver.Resolve(Swift.Dbl(pump, "reservoir"), Swift.Str(pump, "pumpID"),
                     Swift.Str(pump, "manufacturer"), Swift.Str(pump, "model"), _reservoirCache, now);
                 _reservoirCache = resolution.Cache;
@@ -129,11 +143,6 @@ internal sealed partial class DeviceStatusState
 
         if (Swift.Obj(ds, "loop") is { } loop)
         {
-            if (!(pump is not null && Swift.Has(pump, "clock"))
-                && Swift.IsoPrefix(Swift.Str(loop, "timestamp")) is { } loopTime
-                && loopTime > (LastLoopTime ?? 0) && loopTime <= latestPlausible)
-                LastLoopTime = loopTime;
-
             ApplyLoop(loop, previousLoopTime ?? 0, LastLoopTime ?? 0, now, profile, profileFallbackZone);
         }
 
@@ -274,6 +283,20 @@ internal sealed partial class DeviceStatusState
         }
         return double.IsInfinity(min) || double.IsInfinity(max) ? null : (min, max);
     }
+
+    /// Treatments.swift updateTrioLoopTime: moves the last loop time up to Trio's newest
+    /// pump delivery, or to its newest determination that kept the running temp basal.
+    public void ApplyTrioTreatments(IReadOnlyList<JsonObject> treatments, DateTime now)
+    {
+        if (Device != "Trio") return;
+        TrioRunningTemp = State.LastLoopTime.TrioRunningTemp(treatments, now);
+        if (Max(State.LastLoopTime.TrioPumpDelivery(treatments, now),
+                State.LastLoopTime.TrioCycleDuringTemp(TrioIdleCycle, TrioRunningTemp, TrioEnactedTime, TrioTempRequest))
+            is { } deliveryTime && deliveryTime > (LastLoopTime ?? 0))
+            LastLoopTime = deliveryTime;
+    }
+
+    private static double? Max(double? a, double? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
 
     /// The next devicestatus poll after a processed document (DeviceStatus.swift); stretched ×3 while the socket is live.
     public TimeSpan NextPoll(DateTime now, bool socketLive)

@@ -491,7 +491,13 @@ public sealed class PatientState : IDisposable
         try
         {
             var response = await GetAsync("treatments", "/api/v1/treatments.json", query, ct, "treatments");
-            lock (_lock) lookups = _treatments.Apply(response, UtcNow(), needs.IageVisible);
+            lock (_lock)
+            {
+                var now = UtcNow();
+                lookups = _treatments.Apply(response, now, needs.IageVisible);
+                if (lookups is not null && response is JsonArray entries)
+                    _status.ApplyTrioTreatments(entries.Select(x => (JsonObject)x!).ToList(), now);
+            }
         }
         catch (FetchFailed)
         {
