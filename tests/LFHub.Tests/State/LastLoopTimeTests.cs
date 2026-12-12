@@ -326,4 +326,22 @@ public class LastLoopTimeTests
         state.ApplyTrioTreatments([Treatment("Temp Basal", "2026-12-03T10:35:00.000Z")], Now);
         Assert.Equal(S("2026-12-03T10:30:00Z"), state.LastLoopTime);
     }
+
+    [Fact]
+    public void State_DeviceChange_ForgetsTrioEvidence()
+    {
+        var state = new DeviceStatusState();
+        var idle = IdleStatus();
+        idle["openaps"]!["enacted"]!["timestamp"] = "2026-12-03T09:55:04.000Z";
+        state.Apply(One(idle), Now, null, TimeZoneInfo.Utc);
+        state.ApplyTrioTreatments([TempBasal("2026-12-03T09:55:03.000Z", 90)], Now);
+        Assert.NotNull(state.TrioRunningTemp);
+        state.Apply(One(new JsonObject
+        {
+            ["device"] = "loop://iPhone",
+            ["loop"] = new JsonObject { ["timestamp"] = "2026-12-03T10:29:00Z" },
+        }), Now, null, TimeZoneInfo.Utc);
+        Assert.Null(state.TrioRunningTemp);
+        Assert.Null(state.TrioTempRequest);
+    }
 }

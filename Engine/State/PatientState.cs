@@ -474,8 +474,10 @@ public sealed class PatientState : IDisposable
         FetchNeeds needs;
         lock (_lock)
         {
-            _due[Endpoint.Treatments] = start.AddMinutes(_needs.DownloadTreatments ? 10 : 1);
+            // TreatmentsTask.swift: every 2 minutes, every 10 while the socket is live.
+            _due[Endpoint.Treatments] = start.AddMinutes(_needs.DownloadTreatments ? (SocketLive ? 10 : 2) : 1);
             needs = _needs;
+            if (!needs.DownloadTreatments) _status.ClearTrioLoopEvidence();
         }
         if (!needs.DownloadTreatments) return;
 

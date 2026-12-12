@@ -86,6 +86,7 @@ internal sealed partial class DeviceStatusState
 
         var ds = (JsonObject)arr[0]!;
         var previousDeviceWasLoop = Device == "Loop";
+        var previousDevice = Device;
         var previousLoopTime = LastLoopTime;
         // A pump or loop time from a clock running ahead is not taken as the latest loop.
         var latestPlausible = Swift.Unix(now) + PatientState.FutureToleranceSeconds;
@@ -148,6 +149,9 @@ internal sealed partial class DeviceStatusState
 
         if (Swift.Obj(ds, "openaps") is { } openaps)
             ApplyOpenAps(ds, openaps, now, profile, profileFallbackZone);
+
+        // Trio's running temp basal and idle determination belong to the device they were read for.
+        if (previousDevice != "" && Device != previousDevice) ClearTrioLoopEvidence();
 
         var currentDeviceIsLoop = Device == "Loop";
         if (currentDeviceIsLoop != previousDeviceWasLoop)
@@ -294,6 +298,15 @@ internal sealed partial class DeviceStatusState
                 State.LastLoopTime.TrioCycleDuringTemp(TrioIdleCycle, TrioRunningTemp, TrioEnactedTime, TrioTempRequest))
             is { } deliveryTime && deliveryTime > (LastLoopTime ?? 0))
             LastLoopTime = deliveryTime;
+    }
+
+    /// Forgets Trio's running temp basal, idle determination, enacted time and temp request.
+    public void ClearTrioLoopEvidence()
+    {
+        TrioRunningTemp = null;
+        TrioIdleCycle = null;
+        TrioEnactedTime = null;
+        TrioTempRequest = null;
     }
 
     private static double? Max(double? a, double? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);

@@ -132,7 +132,8 @@ internal static partial class LastLoopTime
         if (!IsTrio(ds) || Swift.Obj(OpenAps(ds), "suggested") is not { } suggested
             || (Swift.Dbl(suggested, "duration") ?? 0) <= 0)
             return null;
-        return Swift.IsoPrefix(Swift.Str(suggested["deliverAt"] ?? suggested["timestamp"]));
+        var at = suggested.ContainsKey("deliverAt") ? suggested["deliverAt"] : suggested["timestamp"];
+        return Swift.IsoPrefix(Swift.Str(at));
     }
 
     /// The time of Trio's enacted determination in <paramref name="ds"/>, or null.
