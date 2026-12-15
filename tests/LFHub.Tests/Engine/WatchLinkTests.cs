@@ -1,14 +1,16 @@
 using System.Text.Json.Nodes;
 using LFHub.Apns;
 using LFHub.Db;
+using LFHub.Engine;
 using LFHub.Engine.Alarms;
 using LFHub.Tests.Fakes;
 
 namespace LFHub.Tests.Engine;
 
 /// <summary>
-/// Fork: a phone's alarm pushes go to the watch it names in lfWatchDevice, and an alarm handled on
-/// either one is handled on both.
+/// Fork: a phone's alarm pushes go to the watch it names in lfWatchDevice when the phone does not
+/// confirm them in time, or when a repeating alarm rings unanswered, and an alarm handled on either
+/// one is handled on both.
 /// </summary>
 public class WatchLinkTests
 {
@@ -49,6 +51,17 @@ public class WatchLinkTests
         await h.NewDataAsync();
     }
 
+    /// The phone's time to confirm the push runs out, and the hub checks again (its kick).
+    private static async Task HoldRunsOutAsync(EngineHarness h)
+    {
+        h.Advance(HubEngine.WatchHoldFor);
+        await CheckAsync(h);
+    }
+
+    /// The check a kick runs: no fetch, alarms on their minute.
+    private static Task CheckAsync(EngineHarness h) =>
+        h.Engine.EvaluateAsync(h.Patient.Id, false, false, CancellationToken.None);
+
     /// <summary>
     /// POST /v1/device/alarm/{id}/handled from the device: the store's write, the engine's note of
     /// it, then the fork's step with the device as read before the write.
@@ -62,9 +75,15 @@ public class WatchLinkTests
     }
 
     [Fact]
-    public async Task Alarm_GoesToTheWatchAsAPlainNotification()
+    public async Task UnconfirmedAlarm_GoesToTheWatchAsAPlainNotification()
     {
         var (h, phone, _) = await FiredAsync(Low());
+        Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
+        h.Advance(HubEngine.WatchHoldFor - TimeSpan.FromSeconds(1));
+        await CheckAsync(h);
+        Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
+
+        await HoldRunsOutAsync(h);
         Assert.Equal([PhoneToken, WatchToken], h.Apns.AlarmTokens);
         var (toPhone, toWatch) = (h.Apns.Alarms[0], h.Apns.Alarms[1]);
         Assert.Equal((toPhone.AlarmId, toPhone.Title, toPhone.Subtitle, toPhone.Body, toPhone.Symbol),
@@ -79,17 +98,116 @@ public class WatchLinkTests
     }
 
     [Fact]
-    public async Task Repeats_GoToTheWatchToo()
+    public async Task RepeatsOfAFiringTheWatchHas_GoToTheWatchAtOnce()
     {
         var (h, _, _) = await FiredAsync(Low());
+        await HoldRunsOutAsync(h);
         await h.TicksAsync(TimeSpan.FromMinutes(1));
         Assert.Equal([PhoneToken, WatchToken, PhoneToken, WatchToken], h.Apns.AlarmTokens);
+    }
+
+    [Fact]
+    public async Task ConfirmedAlarm_StaysOnThePhone()
+    {
+        var (h, _, _) = await FiredAsync(Low(a => a.RepeatSoundOption = RepeatSoundOption.Never));
+        Assert.True(h.Store.Receipt(h.Apns.Alarms[0].Receipt));
+        await HoldRunsOutAsync(h);
+        await h.TicksAsync(TimeSpan.FromMinutes(1));
+        Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
+    }
+
+    [Fact]
+    public async Task ConfirmedRepeatingAlarm_RingingUnanswered_GoesToTheWatchAfterThirtySeconds()
+    {
+        var (h, _, _) = await FiredAsync(Low());
+        var firedAt = h.Now;
+        Assert.True(h.Store.Receipt(h.Apns.Alarms[0].Receipt));
+        await HoldRunsOutAsync(h);
+        Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
+
+        h.Advance(firedAt + HubEngine.WatchEscalateAfter - h.Now - TimeSpan.FromSeconds(1));
+        await CheckAsync(h);
+        Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
+        h.Advance(TimeSpan.FromSeconds(1));
+        await CheckAsync(h);
+        Assert.Equal([PhoneToken, WatchToken], h.Apns.AlarmTokens);
+
+        // Its repeats go to both at once.
+        await h.TicksAsync(TimeSpan.FromMinutes(1));
+        Assert.Equal([PhoneToken, WatchToken, PhoneToken, WatchToken], h.Apns.AlarmTokens);
+    }
+
+    [Fact]
+    public async Task ConfirmedRepeatingAlarm_AnsweredWithinThirtySeconds_StaysOnThePhone()
+    {
+        var low = Low();
+        var (h, phone, _) = await FiredAsync(low);
+        Assert.True(h.Store.Receipt(h.Apns.Alarms[0].Receipt));
+        await HoldRunsOutAsync(h);
+        h.Advance(TimeSpan.FromSeconds(5));
+        await HandledAsync(h, phone, low.Id);
+        await h.TicksAsync(TimeSpan.FromMinutes(1));
+        Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
+        Assert.Empty(h.Apns.Stops);
+    }
+
+    [Fact]
+    public async Task AnsweredBeforeTheHoldRunsOut_StaysOnThePhone()
+    {
+        var low = Low();
+        var (h, phone, _) = await FiredAsync(low);
+        h.Advance(TimeSpan.FromSeconds(5));
+        await HandledAsync(h, phone, low.Id);
+        await HoldRunsOutAsync(h);
+        Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
+    }
+
+    [Fact]
+    public async Task FailedPhonePush_GoesToTheWatchAtOnce_AndSoDoesTheRestOfTheFiring()
+    {
+        var (h, _, _) = Linked(Low());
+        var ok = new PushResult(true, "200", false, 200);
+        h.Apns.OnAlarm = () => h.Apns.Result = h.Apns.AlarmTokens[^1] == PhoneToken
+            ? new PushResult(false, "503 ServiceUnavailable", false, 503)
+            : ok;
+        await StartLowAsync(h);
+        Assert.Equal([PhoneToken, WatchToken], h.Apns.AlarmTokens);
+
+        h.Apns.OnAlarm = null;
+        h.Apns.Result = ok;
+        await h.TicksAsync(TimeSpan.FromMinutes(1));
+        Assert.Equal([PhoneToken, WatchToken, PhoneToken, WatchToken], h.Apns.AlarmTokens);
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public async Task CriticalOnThePhone_IsCriticalOnTheWatchThatAllowsIt(bool listed, bool allowed, bool critical)
+    {
+        var low = Low();
+        var h = new EngineHarness();
+        var watch = h.AddDevice(r =>
+        {
+            r.Apns = WatchApns;
+            r.Settings = new JsonObject { ["criticalAlerts"] = allowed };
+        });
+        h.AlarmDevice([low], edit: r => r.ClientSettings = new JsonObject
+        {
+            ["lfWatchDevice"] = watch.Id.ToString(),
+            ["lfCriticalAlarms"] = listed ? new JsonArray(low.Id.ToString()) : new JsonArray(Guid.NewGuid().ToString()),
+        });
+        await StartLowAsync(h);
+        await HoldRunsOutAsync(h);
+        Assert.Equal([PhoneToken, WatchToken], h.Apns.AlarmTokens);
+        Assert.Equal((false, critical), (h.Apns.Alarms[0].Critical, h.Apns.Alarms[1].Critical));
     }
 
     [Fact]
     public async Task AcknowledgeOnlyAlarm_GetsTheWatchAcknowledgeCategory()
     {
         var (h, _, _) = await FiredAsync(Low(a => a.SnoozeDuration = 0));
+        await HoldRunsOutAsync(h);
         Assert.Equal(("lfhub-ack", "lfhub-watch-ack"), (h.Apns.Alarms[0].Category, h.Apns.Alarms[1].Category));
     }
 
@@ -114,6 +232,7 @@ public class WatchLinkTests
             },
         });
         await StartLowAsync(h);
+        await HoldRunsOutAsync(h);
         Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
     }
 
@@ -122,6 +241,7 @@ public class WatchLinkTests
     {
         var low = Low();
         var (h, phone, _) = await FiredAsync(low);
+        await HoldRunsOutAsync(h);
         var snoozed = low.Clone();
         snoozed.SnoozedUntil = h.Now.AddMinutes(10);
         h.Store.SetAlarms(phone.Id, [snoozed], new AlarmConfiguration());
@@ -138,6 +258,7 @@ public class WatchLinkTests
     public async Task ConditionClearing_StopsTheWatchNotificationAsCleared()
     {
         var (h, _, _) = await FiredAsync(Low());
+        await HoldRunsOutAsync(h);
         h.NextReading(95);
         await h.NewDataAsync();
         Assert.Equal([PhoneToken, WatchToken], h.Apns.StopTokens);
@@ -148,7 +269,9 @@ public class WatchLinkTests
     public async Task RingingOut_LeavesTheWatchNotification()
     {
         var (h, _, _) = await FiredAsync(Low(a => a.RepeatSoundOption = RepeatSoundOption.Never));
-        Assert.True(h.Store.Receipt(h.Apns.Alarms[0].Receipt));
+        await HoldRunsOutAsync(h);
+        Assert.Equal([PhoneToken, WatchToken], h.Apns.AlarmTokens);
+        Assert.True(h.Store.Receipt(h.Apns.Alarms[1].Receipt));
         await h.TicksAsync(TimeSpan.FromMinutes(1));
         Assert.Equal(AlarmStopReason.RingDone, Assert.Single(h.Apns.Stops).Reason);
         Assert.Equal([PhoneToken], h.Apns.StopTokens);
@@ -159,6 +282,7 @@ public class WatchLinkTests
     {
         var low = Low();
         var (h, phone, _) = await FiredAsync(low);
+        await HoldRunsOutAsync(h);
         await HandledAsync(h, phone, low.Id);
         var stop = Assert.Single(h.Apns.Stops);
         Assert.Equal([WatchToken], h.Apns.StopTokens);
@@ -175,6 +299,7 @@ public class WatchLinkTests
     {
         var low = Low();
         var (h, phone, watch) = await FiredAsync(low);
+        await HoldRunsOutAsync(h);
         await HandledAsync(h, watch, low.Id);
         Assert.Null(phone.ActiveAlarm);
         Assert.Null(phone.AlarmState!.CurrentAlarmId);
@@ -195,6 +320,7 @@ public class WatchLinkTests
     {
         var low = Low(a => a.SnoozeDuration = 20);
         var (h, phone, watch) = await FiredAsync(low);
+        await HoldRunsOutAsync(h);
         var tapped = h.Now;
         h.Advance(TimeSpan.FromSeconds(20));
         await HandledAsync(h, watch, low.Id, snooze: true, at: tapped);
@@ -217,9 +343,10 @@ public class WatchLinkTests
         Assert.Equal(2, h.Apns.Alarms.Count);
         Assert.Equal(until, phone.AlarmState!.WatchSnoozes![low.Id]);
 
-        // Once it is over, the next reading that meets it alerts on both again.
+        // Once it is over, the next reading that meets it alerts again, on the watch too when unconfirmed.
         h.NextReading(64);
         await h.NewDataAsync();
+        await HoldRunsOutAsync(h);
         Assert.Equal([PhoneToken, WatchToken, PhoneToken, WatchToken], h.Apns.AlarmTokens);
         Assert.Null(phone.AlarmState!.WatchSnoozes);
     }
@@ -240,6 +367,7 @@ public class WatchLinkTests
     {
         var low = Low(a => a.SnoozeDuration = 20);
         var (h, phone, watch) = await FiredAsync(low);
+        await HoldRunsOutAsync(h);
         var tapped = h.Now;
         await HandledAsync(h, watch, low.Id, snooze: true, at: tapped);
 
@@ -259,6 +387,7 @@ public class WatchLinkTests
     public async Task GoneWatchToken_IsSkippedUntilTheWatchRegistersAnother()
     {
         var (h, _, watch) = Linked(Low());
+        // The phone's push fails too, so the watch gets the alarm at once.
         h.Apns.Result = new PushResult(false, "410 Unregistered", true, 410);
         await StartLowAsync(h);
         Assert.Equal([PhoneToken, WatchToken], h.Apns.AlarmTokens);

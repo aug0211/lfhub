@@ -318,8 +318,7 @@ public static partial class HubApi
             {
                 if (req.Key is not null)
                     return Results.Problem("keyId is required with key", statusCode: 400);
-                if (!await store.SetSharedApnsAsync(device.Id, req.Token.Trim(), req.Environment,
-                        req.BundleId.Trim(), req.TeamId.Trim()))
+                if (!await SharedApnsAsync(store, device.Id, req)) // Fork: or, for a watch, its iPhone app's key.
                     return Results.Problem("this device needs its own APN key: no other device has one for this team and app",
                         statusCode: 400);
                 engine.Kick(device.PatientId);
@@ -328,6 +327,7 @@ public static partial class HubApi
 
             await store.SetApnsAsync(device.Id, req.Token.Trim(), req.Environment, req.BundleId.Trim(),
                 req.TeamId.Trim(), req.KeyId.Trim(), req.Key);
+            if (req.Key is not null) await store.FollowAppKeyAsync(device.Id); // Fork: watches that share its key.
             engine.Kick(device.PatientId);
             return Results.NoContent();
         });
@@ -635,6 +635,8 @@ public static partial class HubApi
             engine.Reload();
             return Results.NoContent();
         });
+
+        MapFork(v1, time, claims, allClaims); // Fork: a watch's invite from a phone of any role, and its join.
     }
 
     /// How long an invite code works.

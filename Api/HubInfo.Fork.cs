@@ -10,7 +10,13 @@ public static partial class HubInfo
     /// </summary>
     public const string WatchLink = "watchLink";
 
+    /// <summary>
+    /// Fork: a phone of any role invites its watch (POST /v1/device/watch-invite), which joins at
+    /// POST /v1/join/watch, and the watch app may push with its iPhone app's key.
+    /// </summary>
+    public const string WatchInvite = "watchInvite";
+
     [SuppressMessage("Performance", "CA1810:Initialize reference type static fields inline",
         Justification = "Adds the fork's features to the list in HubInfo.cs without changing its line.")]
-    static HubInfo() => Features = [.. Features, WatchLink];
+    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite];
 }

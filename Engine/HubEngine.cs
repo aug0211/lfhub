@@ -424,6 +424,7 @@ public sealed partial class HubEngine : BackgroundService
                 await GuardAsync("Live Activity", device.Id, () => LiveActivityAsync(device, rt.State, settings[device.Id], ct), ct);
                 await GuardAsync("Speak", device.Id, () => SpeakAsync(device, rt.State, settings[device.Id], ct), ct);
                 await GuardAsync("Watch complication", device.Id, () => WatchComplicationAsync(device, rt.State, ct), ct); // Fork
+                await GuardAsync("Watch hold", device.Id, () => WatchHoldsAsync(device, ct), ct); // Fork
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)

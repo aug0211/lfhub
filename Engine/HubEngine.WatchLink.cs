@@ -8,15 +8,52 @@ namespace LFHub.Engine;
 
 /// <summary>
 /// Fork: a watch that joined the hub as a device of its own, with its alarms off, gets the alarm
-/// pushes of the phone that names it in the <c>lfWatchDevice</c> client setting. They come as plain
-/// notifications with the watch's default sound and its own Snooze and Acknowledge actions, with no
-/// system alarm. An alarm handled on either one is handled on both, so the watch keeps working with
-/// the phone away.
+/// pushes of the phone that names it in the <c>lfWatchDevice</c> client setting, so it keeps working
+/// with the phone away. One device alerts, as iOS does for an iPhone app: the phone gets each alarm
+/// first, and iOS shows it there or on the watch. The watch gets its own copy only when the phone
+/// does not confirm the push within <see cref="WatchHoldFor"/>, or when a repeating alarm the phone
+/// has rings unanswered for <see cref="WatchEscalateAfter"/>. The copy is a plain notification with
+/// the watch's default sound, critical for an alarm the phone sounds as a critical alert, with the
+/// watch's own Snooze and Acknowledge actions. An alarm handled on either one is handled on both.
 /// </summary>
 public sealed partial class HubEngine
 {
     /// The client setting in which a phone names its watch's device id.
     internal const string WatchDeviceKey = "lfWatchDevice";
+
+    /// The client setting in which a phone lists the ids of the alarms it sounds as critical alerts.
+    internal const string CriticalAlarmsKey = "lfCriticalAlarms";
+
+    /// <summary>
+    /// How long the phone has to confirm an alarm push (its delivery receipt) before the watch gets
+    /// the alarm: the phone is off, offline or out of reach.
+    /// </summary>
+    internal static readonly TimeSpan WatchHoldFor = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// How long a repeating alarm the phone confirmed may ring unanswered before the watch alerts
+    /// too: the phone may be where no one hears it.
+    /// </summary>
+    internal static readonly TimeSpan WatchEscalateAfter = TimeSpan.FromSeconds(30);
+
+    /// How long a watch invite works: the watch joins with it at once.
+    internal static readonly TimeSpan WatchInviteLifetime = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// An alarm push to the phone that its watch may still need: until <see cref="CheckAt"/> the
+    /// phone may confirm it, and once <see cref="Confirmed"/>, a repeating alarm may still go unanswered.
+    /// </summary>
+    private sealed record WatchHold(ActiveAlarm Alarm, string ReceiptHash, DateTime CheckAt, bool Confirmed);
+
+    private readonly ConcurrentDictionary<(Guid Phone, Guid Alarm), WatchHold> _watchHolds = new();
+
+    /// The firing (its time) of each phone alarm the watch has: its later pushes go to the watch at once.
+    private readonly ConcurrentDictionary<(Guid Phone, Guid Alarm), DateTime> _watchJoined = new();
+
+    private sealed record WatchInvite(Guid PatientId, Guid PhoneId, DateTime ExpiresAt);
+
+    /// Watch invites by code, in memory only: a restart drops them, and the watch asks again.
+    private readonly ConcurrentDictionary<string, WatchInvite> _watchInvites = new(StringComparer.Ordinal);
 
     /// The watch's notification category for an alarm with Snooze and Acknowledge.
     internal const string WatchCategory = "lfhub-watch";
@@ -76,32 +113,32 @@ public sealed partial class HubEngine
         category == "lfhub-ack" ? WatchAcknowledgeCategory : WatchCategory;
 
     /// <summary>
-    /// Fork: the alarm push the phone was just sent, to the phone's watch as a plain notification.
-    /// Its delivery receipt counts for the phone's firing, so an alarm whose sound does not repeat
-    /// is not sent again once either one has it. A failure here never holds back the phone's alarm.
+    /// Fork: the alarm push the phone was just sent (<paramref name="receipt"/> its receipt token,
+    /// <paramref name="toPhone"/> how it went). The watch gets it at once when the push failed or the
+    /// watch has this firing already, and then the rest of the firing's pushes too; otherwise it
+    /// waits for <see cref="WatchHoldsAsync"/>. A failure here never holds back the phone's alarm.
     /// </summary>
-    private async Task MirrorAlarmAsync(Device phone, ActiveAlarm alarm, CancellationToken ct)
+    private async Task MirrorAlarmAsync(Device phone, ActiveAlarm alarm, string receipt, PushResult toPhone,
+        CancellationToken ct)
     {
         try
         {
-            if (await LinkedWatchAsync(phone) is not { Apns: { } apns } watch) return;
-            var receipt = await NewReceiptAsync(phone.Id, alarm.AlarmId, alarm.FiredAt);
-            var result = await _apns.SendAlarmAsync(apns, alarm.AlarmId, alarm.Title, alarm.Subtitle, alarm.Body,
-                "default", alarm.Symbol, WatchCategoryFor(alarm.Category), watch.CriticalAlerts, false, false,
-                receipt, ct);
-            await TrackPushAsync(watch.Id, result, PushKind.Alarm);
-            NoteWatchToken(watch, apns, result);
-            if (result.Delivered)
+            if (await LinkedWatchAsync(phone) is not { } watch) return;
+            var key = (phone.Id, alarm.AlarmId);
+            if (!toPhone.Delivered)
             {
-                _watchAlarms[(watch.Id, alarm.AlarmId)] = alarm;
-                _log.LogInformation("Alarm {Alarm} of {Device} delivered to its watch {Watch}", alarm.AlarmId,
-                    phone.Id, watch.Id);
+                _watchJoined[key] = alarm.FiredAt;
+                await AlarmToWatchAsync(phone, watch, alarm, "the phone's push failed", ct);
+                return;
             }
-            else
+            if (_watchJoined.TryGetValue(key, out var firing) && firing == alarm.FiredAt)
             {
-                _log.LogWarning("Alarm {Alarm} of {Device} to its watch {Watch} failed: {Status}", alarm.AlarmId,
-                    phone.Id, watch.Id, result.Status);
+                await AlarmToWatchAsync(phone, watch, alarm, "the watch has this alarm", ct);
+                return;
             }
+            _watchHolds[key] = new WatchHold(alarm, AlarmReceipts.Hash(receipt), UtcNow + WatchHoldFor, false);
+            KickLater(phone.PatientId, WatchHoldFor);
+            if (alarm.Repeat) KickLater(phone.PatientId, alarm.FiredAt + WatchEscalateAfter - UtcNow);
         }
         catch (Exception ex)
         {
@@ -109,6 +146,125 @@ public sealed partial class HubEngine
                 ex.Message);
         }
     }
+
+    /// <summary>
+    /// Fork: the alarm pushes the phone <paramref name="listed"/> has not confirmed in time, or a
+    /// repeating one it confirmed but no one answered, go to its watch. Runs with each check of the
+    /// patient; a hold is dropped once its firing is no longer the phone's sounding alarm (handled,
+    /// cleared, rung out or replaced), or once the phone confirmed an alarm that does not repeat.
+    /// </summary>
+    private async Task WatchHoldsAsync(Device listed, CancellationToken ct)
+    {
+        foreach (var (key, hold) in _watchHolds)
+        {
+            if (key.Phone != listed.Id) continue;
+            if (await _store.DeviceAsync(listed.Id) is not { ActiveAlarm: { } active } phone
+                || active.AlarmId != hold.Alarm.AlarmId || active.FiredAt != hold.Alarm.FiredAt)
+            {
+                _watchHolds.TryRemove(KeyValuePair.Create(key, hold));
+                continue;
+            }
+            var now = UtcNow;
+            if (now < hold.CheckAt) continue;
+            var current = hold;
+            if (!current.Confirmed)
+            {
+                // A receipt kept unused, or one that went missing with no delivery recorded: unconfirmed.
+                if (await _store.ReceiptOutstandingAsync(current.ReceiptHash) || active.DeliveredAt is null)
+                {
+                    await JoinWatchAsync(phone, current, "the phone did not confirm it", ct);
+                    continue;
+                }
+                if (!current.Alarm.Repeat)
+                {
+                    _watchHolds.TryRemove(KeyValuePair.Create(key, current));
+                    continue;
+                }
+                current = current with { Confirmed = true, CheckAt = current.Alarm.FiredAt + WatchEscalateAfter };
+                if (!_watchHolds.TryUpdate(key, current, hold) || now < current.CheckAt) continue;
+            }
+            await JoinWatchAsync(phone, current, "it rings unanswered on the phone", ct);
+        }
+    }
+
+    /// The held alarm goes to the watch, and so do the rest of its firing's pushes.
+    private async Task JoinWatchAsync(Device phone, WatchHold hold, string why, CancellationToken ct)
+    {
+        var key = (phone.Id, hold.Alarm.AlarmId);
+        _watchHolds.TryRemove(KeyValuePair.Create(key, hold));
+        if (await LinkedWatchAsync(phone) is not { } watch) return;
+        _watchJoined[key] = hold.Alarm.FiredAt;
+        await AlarmToWatchAsync(phone, watch, hold.Alarm, why, ct);
+    }
+
+    /// <summary>
+    /// The phone's alarm to its watch as a plain notification. Its delivery receipt counts for the
+    /// phone's firing, so an alarm whose sound does not repeat is not sent again once either one has it.
+    /// </summary>
+    private async Task AlarmToWatchAsync(Device phone, Device watch, ActiveAlarm alarm, string why,
+        CancellationToken ct)
+    {
+        if (watch.Apns is not { } apns) return;
+        var receipt = await NewReceiptAsync(phone.Id, alarm.AlarmId, alarm.FiredAt);
+        var critical = watch.CriticalAlerts && CriticalOnPhone(phone, alarm.AlarmId);
+        var result = await _apns.SendAlarmAsync(apns, alarm.AlarmId, alarm.Title, alarm.Subtitle, alarm.Body,
+            "default", alarm.Symbol, WatchCategoryFor(alarm.Category), critical, false, false, receipt, ct);
+        await TrackPushAsync(watch.Id, result, PushKind.Alarm);
+        NoteWatchToken(watch, apns, result);
+        if (result.Delivered)
+        {
+            _watchAlarms[(watch.Id, alarm.AlarmId)] = alarm;
+            _log.LogInformation("Alarm {Alarm} of {Device} delivered to its watch {Watch}: {Why}", alarm.AlarmId,
+                phone.Id, watch.Id, why);
+        }
+        else
+        {
+            _log.LogWarning("Alarm {Alarm} of {Device} to its watch {Watch} failed: {Status}", alarm.AlarmId,
+                phone.Id, watch.Id, result.Status);
+        }
+    }
+
+    /// The phone lists the alarm in <see cref="CriticalAlarmsKey"/>: it sounds as a critical alert there.
+    private static bool CriticalOnPhone(Device phone, Guid alarmId) =>
+        phone.ClientSettings[CriticalAlarmsKey] is JsonArray ids && ids.Any(node =>
+            node is JsonValue value && value.TryGetValue<string>(out var text)
+            && Guid.TryParse(text, out var id) && id == alarmId);
+
+    /// Checks the patient again after <paramref name="delay"/>, so a hold is decided on time.
+    private void KickLater(Guid patientId, TimeSpan delay)
+    {
+        if (delay <= TimeSpan.Zero)
+        {
+            Kick(patientId);
+            return;
+        }
+        _ = Task.Delay(delay, _time).ContinueWith(_ => Kick(patientId), CancellationToken.None,
+            TaskContinuationOptions.None, TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Fork: keeps <paramref name="code"/> as the one-use invite with which the phone's watch joins as
+    /// a member device, for a phone of any role; the phone's earlier one stops working. Returns when
+    /// it expires.
+    /// </summary>
+    public DateTime NewWatchInvite(Device phone, string code)
+    {
+        var now = UtcNow;
+        foreach (var (held, invite) in _watchInvites)
+        {
+            if (invite.PhoneId == phone.Id || invite.ExpiresAt <= now)
+                _watchInvites.TryRemove(KeyValuePair.Create(held, invite));
+        }
+        var expiresAt = now + WatchInviteLifetime;
+        _watchInvites[code] = new WatchInvite(phone.PatientId, phone.Id, expiresAt);
+        return expiresAt;
+    }
+
+    /// Fork: uses up a watch invite. The patient and the phone it is for; null for one that is unknown, used or expired.
+    public (Guid PatientId, Guid PhoneId)? TakeWatchInvite(string code) =>
+        _watchInvites.TryRemove(code, out var invite) && invite.ExpiresAt > UtcNow
+            ? (invite.PatientId, invite.PhoneId)
+            : null;
 
     /// <summary>
     /// Fork: the phone's alarm was silenced or its condition cleared, so the watch's notification of

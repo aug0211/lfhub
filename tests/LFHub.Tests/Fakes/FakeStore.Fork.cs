@@ -26,4 +26,7 @@ internal sealed partial class FakeStore
         row.AlarmRev++;
         return Task.CompletedTask;
     }
+
+    /// Fork: the receipt is kept and not used up yet, as HubStore.ReceiptOutstandingAsync reads it.
+    public Task<bool> ReceiptOutstandingAsync(string tokenHash) => Task.FromResult(Receipts.ContainsKey(tokenHash));
 }

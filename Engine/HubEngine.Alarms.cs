@@ -373,7 +373,7 @@ public sealed partial class HubEngine
             alarm.Sound, alarm.Symbol, alarm.Category, device.CriticalAlerts, alarm.Ring, !alarm.Repeat,
             receipt, ct);
         await TrackPushAsync(device.Id, result, PushKind.Alarm);
-        await MirrorAlarmAsync(device, alarm, ct); // Fork: the phone's watch gets it too.
+        await MirrorAlarmAsync(device, alarm, receipt, result, ct); // Fork: the watch, if the phone does not confirm it.
         if (result.Delivered)
             _log.LogInformation("Alarm {Alarm} delivered to {Device} in {Ms} ms (attempt {Attempt})", alarm.AlarmId,
                 device.Id, result.Ms, result.Attempt);
