@@ -89,6 +89,12 @@ public sealed partial class HubEngine : BackgroundService
     /// </summary>
     public bool AlertPerReading { get; init; }
 
+    /// <summary>
+    /// Fork: with Dexcom Share and Nightscout both set, a Nightscout reading newer than
+    /// Share's newest is used at once (<c>LFHUB_NEWEST_READING</c>).
+    /// </summary>
+    public bool NewestReading { get; init; }
+
     private HttpClient? _sourceHttp;
     private HttpMessageInvoker? _sourceSockets;
 
@@ -724,6 +730,7 @@ public sealed partial class HubEngine : BackgroundService
             {
                 UtcNow = () => engine.UtcNow,
                 LastKnownReading = p.LastReading,
+                NewestReading = engine.NewestReading,
             };
             SavedReading = p.LastReading;
             if (p.NightscoutUrl is null || !engine.FollowStreams) return;

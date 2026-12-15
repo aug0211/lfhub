@@ -65,6 +65,9 @@ public static class SourceAddress
     {
         PooledConnectionLifetime = TimeSpan.FromMinutes(15),
         ConnectCallback = allowPrivate ? null : ConnectPublicAsync,
+        // Fork: a stalled connect gives up, and sources may answer compressed.
+        ConnectTimeout = TimeSpan.FromSeconds(15),
+        AutomaticDecompression = DecompressionMethods.All,
     };
 
     private static async ValueTask<Stream> ConnectPublicAsync(SocketsHttpConnectionContext context,

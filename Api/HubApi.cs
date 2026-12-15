@@ -53,6 +53,10 @@ public static partial class HubApi
         var testAlarms = new SlidingWindowLimiter<Guid>(1, TimeSpan.FromMinutes(1), time);
         // Delivery receipts, across the hub: a family's phones post a few a minute.
         var receipts = new SlidingWindowLimiter<string>(120, TimeSpan.FromMinutes(1), time);
+        // Fork: claims and receipts count per caller, so one caller cannot block the rest;
+        // these cap the whole hub.
+        var allClaims = new SlidingWindowLimiter<string>(30, TimeSpan.FromMinutes(1), time);
+        var allReceipts = new SlidingWindowLimiter<string>(600, TimeSpan.FromMinutes(1), time);
 
         // Every request body is limited; an alarm export is a few KB.
         app.Use(async (ctx, next) =>
@@ -133,7 +137,7 @@ public static partial class HubApi
         v1.MapPost("/claim", async (ClaimRequest req, HttpContext ctx, HubStore store, HubEngine engine,
             ILogger<HubEngine> log) =>
         {
-            if (!claims.TryTake("claim")) return TooManyRequests(ctx, "too many claim attempts");
+            if (!claims.TryTake(ClientAddress.Of(ctx)) || !allClaims.TryTake("claim")) return TooManyRequests(ctx, "too many claim attempts");
             if (!FixedEquals(req.SetupToken, setupToken))
             {
                 log.LogWarning("Claim refused: wrong setup token");
@@ -155,7 +159,7 @@ public static partial class HubApi
         v1.MapPost("/claim/devices", async (SetupTokenRequest req, HttpContext ctx, HubStore store,
             ILogger<HubEngine> log) =>
         {
-            if (!claims.TryTake("claim")) return TooManyRequests(ctx, "too many claim attempts");
+            if (!claims.TryTake(ClientAddress.Of(ctx)) || !allClaims.TryTake("claim")) return TooManyRequests(ctx, "too many claim attempts");
             if (!FixedEquals(req.SetupToken, setupToken))
             {
                 log.LogWarning("Device listing refused: wrong setup token");
@@ -182,7 +186,7 @@ public static partial class HubApi
         v1.MapPost("/join/devices", async (InviteCodeRequest req, HttpContext ctx, HubStore store,
             ILogger<HubEngine> log) =>
         {
-            if (!claims.TryTake("claim")) return TooManyRequests(ctx, "too many claim attempts");
+            if (!claims.TryTake(ClientAddress.Of(ctx)) || !allClaims.TryTake("claim")) return TooManyRequests(ctx, "too many claim attempts");
             if (await store.InvitePatientAsync(req.Code ?? "", time.GetUtcNow().UtcDateTime) is not { } patientId)
             {
                 log.LogWarning("Device listing refused: unknown, used or expired invite");
@@ -196,7 +200,7 @@ public static partial class HubApi
         v1.MapPost("/join", async (JoinRequest req, HttpContext ctx, HubStore store, HubEngine engine,
             ILogger<HubEngine> log) =>
         {
-            if (!claims.TryTake("claim")) return TooManyRequests(ctx, "too many claim attempts");
+            if (!claims.TryTake(ClientAddress.Of(ctx)) || !allClaims.TryTake("claim")) return TooManyRequests(ctx, "too many claim attempts");
             var now = time.GetUtcNow().UtcDateTime;
             if (await store.InvitePatientAsync(req.Code ?? "", now) is not { } patientId)
             {
@@ -233,7 +237,7 @@ public static partial class HubApi
         {
             if (!AlarmReceipts.IsWellFormed(token))
                 return Results.Problem("unknown, used or expired receipt", statusCode: 404);
-            if (!receipts.TryTake("receipt")) return TooManyRequests(ctx, "too many receipts");
+            if (!receipts.TryTake(ClientAddress.Of(ctx)) || !allReceipts.TryTake("receipt")) return TooManyRequests(ctx, "too many receipts");
             if (await store.RedeemReceiptAsync(AlarmReceipts.Hash(token), time.GetUtcNow().UtcDateTime) is not { } taken)
                 return Results.Problem("unknown, used or expired receipt", statusCode: 404);
             log.LogInformation("Alarm {Alarm} received on {Device}{Recorded}", taken.AlarmId, taken.DeviceId,

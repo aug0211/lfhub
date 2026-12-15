@@ -139,7 +139,6 @@ public static class AlarmEvaluator
                     {
                         fire = again;
                         s.CurrentAlarmReading = latest.Date;
-                        if (type.IsBgBased()) s.LastBGAlarmTime = latest.Date;
                     }
                 }
                 break;

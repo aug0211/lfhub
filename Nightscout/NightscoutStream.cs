@@ -127,7 +127,12 @@ public sealed class NightscoutStream : IAsyncDisposable
         using var ws = new ClientWebSocket();
         KeepAlive(ws.Options);
         _ws = ws;
-        await ws.ConnectAsync(_wsUri, _invoker, ct);
+        // Fork: a handshake that stalls is given up, so the stream reconnects.
+        using (var connect = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            connect.CancelAfter(TimeSpan.FromSeconds(30));
+            await ws.ConnectAsync(_wsUri, _invoker, connect.Token);
+        }
 
         var buffer = ArrayPool<byte>.Shared.Rent(ReceiveBufferSize);
         try

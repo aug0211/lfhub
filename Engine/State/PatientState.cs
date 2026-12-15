@@ -112,6 +112,13 @@ public sealed class PatientState : IDisposable
     /// The clock fetches are processed against; replaceable for tests.
     public Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
 
+    /// <summary>
+    /// Fork: once Share's newest reading is due to be replaced, Nightscout is read too,
+    /// and its readings after Share's newest come first. Share often gets a reading a
+    /// minute or more after the uploader's Nightscout does.
+    /// </summary>
+    public bool NewestReading { get; init; }
+
     /// <summary>The settings of every device following this patient; fetches cover all of them.</summary>
     public void UpdateFetchSettings(IEnumerable<ClientSettings> all)
     {
@@ -323,7 +330,9 @@ public sealed class PatientState : IDisposable
         var deduped = Dedup(current);
         var dexCutoff = Swift.Unix(UtcNow()) - graphHours * 3600.0;
         var coversFull = deduped.Count > 0 && deduped[^1].Date <= dexCutoff;
-        if (!coversFull && _rest is not null)
+        // Fork: Share's newest is due to be replaced; Nightscout may have the next one.
+        var nextDue = NewestReading && deduped.Count > 0 && deduped[0].Date + 270 < now;
+        if ((!coversFull || nextDue) && _rest is not null)
             await FetchNsBgAsync(deduped, days, bgUpdateDelay, zone, ct);
         else
             ProcessBg(deduped, days, bgUpdateDelay);
@@ -365,7 +374,9 @@ public sealed class PatientState : IDisposable
         if (dexData.Count > 0)
         {
             var oldestDexDate = dexData[^1].Date;
-            nsData = [.. dexData, .. nsData.SkipWhile(r => r.Date >= oldestDexDate)];
+            // Fork: Nightscout's readings after Share's newest come first.
+            List<Reading> newer = NewestReading ? [.. nsData.TakeWhile(r => r.Date > dexData[0].Date + 150)] : [];
+            nsData = [.. newer, .. dexData, .. nsData.SkipWhile(r => r.Date >= oldestDexDate)];
         }
         ProcessBg(nsData, days, bgUpdateDelay);
     }

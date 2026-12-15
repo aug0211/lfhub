@@ -8,7 +8,7 @@ using LFHub.Tests.Fakes;
 namespace LFHub.Tests.Nightscout;
 
 /// Dexcom Share as a source, alone and with Nightscout, against a fake Share service.
-public class DexcomShareTests
+public partial class DexcomShareTests
 {
     private const string Password = "test-password";
     private static readonly DateTime Start = new(2026, 10, 24, 12, 0, 0, DateTimeKind.Utc);
