@@ -162,8 +162,10 @@ public sealed partial class HubEngine
 
         AlarmEvaluation? evaluation = null;
         IReadOnlyList<Guid> disable = [];
+        AlarmData? alarmData = null; // Fork: kept for RepeatForNewReading.
         if (state.BuildAlarmData(settings, now) is { } data)
         {
+            alarmData = data; // Fork
             // LoopFollow's Auto-Snooze CGM Start: Snooze All for the first two hours of a sensor.
             if (AlarmSnooze.AutoSnoozeOnCgmStart(config, data.SageInsertTime, now) is { } until)
                 config.SnoozeUntil = until;
@@ -207,6 +209,10 @@ public sealed partial class HubEngine
         {
             // A repeating alarm is delivered again; any other alarm until the phone confirms one of its pushes.
             active = send = active with { LastPushAt = now };
+        }
+        else if (RepeatForNewReading(active, alarmState, alarmData, settings.Mmol, state.LatestDirection, now) is { } again)
+        {
+            active = send = again; // Fork: a Temporary alarm alerts again on each new reading until handled.
         }
 
         if (active is not null && HasRungEnough(active, now))

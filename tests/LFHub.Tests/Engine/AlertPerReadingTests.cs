@@ -129,6 +129,36 @@ public class AlertPerReadingTests
     }
 
     [Fact]
+    public async Task Temporary_AlertsOncePerNewReadingUntilHandled()
+    {
+        var h = new EngineHarness(alertPerReading: true);
+        var temporary = Alarm.Create(AlarmType.Temporary);
+        var device = h.AlarmDevice([temporary]);
+        h.Readings(90, 60);
+        await h.ReconcileAsync();
+        await h.NewDataAsync();
+        Assert.True(h.Store.Receipt(Assert.Single(h.Apns.Alarms).Receipt));
+        await h.TicksAsync(TimeSpan.FromMinutes(3));
+        Assert.Single(h.Apns.Alarms);
+
+        h.NextReading(58);
+        await h.NewDataAsync();
+        Assert.Equal(2, h.Apns.Alarms.Count);
+        Assert.Equal(temporary.Id, h.Apns.Alarms[1].AlarmId);
+        Assert.Equal("58 → -2", h.Apns.Alarms[1].Subtitle);
+        Assert.True(h.Store.Receipt(h.Apns.Alarms[1].Receipt));
+        await h.TicksAsync(TimeSpan.FromMinutes(3));
+        Assert.Equal(2, h.Apns.Alarms.Count);
+
+        h.Handled(device.Id, temporary.Id);
+        await h.FromAppAsync();
+        h.NextReading(56);
+        await h.NewDataAsync();
+        Assert.Equal(2, h.Apns.Alarms.Count);
+        Assert.Null(device.ActiveAlarm);
+    }
+
+    [Fact]
     public async Task WithoutTheSetting_TheAlarmRepeatsEveryMinute()
     {
         var (h, _) = await FiredLowAsync(alertPerReading: false);
