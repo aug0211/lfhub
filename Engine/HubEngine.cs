@@ -395,6 +395,7 @@ public sealed partial class HubEngine : BackgroundService
             rt.State.UpdateFetchSettings(settings.Values);
             if (refresh)
             {
+                var before = rt.State.LatestReading?.At; // Fork: a newer reading the refresh finds is new data.
                 try
                 {
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -405,6 +406,7 @@ public sealed partial class HubEngine : BackgroundService
                 {
                     _log.LogWarning("Nightscout refresh for patient {Patient} failed: {Message}", patientId, ex.Message);
                 }
+                newData |= rt.State.LatestReading?.At > before; // Fork
                 await SaveLastReadingAsync(patientId, rt);
             }
 
