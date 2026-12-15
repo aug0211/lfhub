@@ -13,6 +13,12 @@ internal sealed partial class FakeApns
     /// Fork: answers each watch complication push; <see cref="Result"/> when unset.
     public Func<WidgetPush, PushResult>? WidgetResult { get; set; }
 
+    /// Fork: the device token each alarm push went to, in the order of <see cref="Alarms"/>.
+    public List<string> AlarmTokens { get; } = [];
+
+    /// Fork: the device token each alarm stop went to, in the order of <see cref="Stops"/>.
+    public List<string> StopTokens { get; } = [];
+
     public Task<PushResult> SendWidgetsAsync(ApnsConfig cfg, string token, string topic, string priority,
         CancellationToken ct)
     {

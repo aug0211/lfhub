@@ -44,6 +44,7 @@ internal sealed partial class FakeApns : IApnsClient
         string? sound, string? symbol, string category, bool critical, bool ring, bool ringOnce, string receipt, CancellationToken ct)
     {
         Alarms.Add(new AlarmPush(alarmId, title, subtitle, body, sound, symbol, category, critical, ring, ringOnce, receipt));
+        AlarmTokens.Add(cfg.Token); // Fork
         Sent.Add("alarm");
         OnAlarm?.Invoke();
         ct.ThrowIfCancellationRequested();
@@ -54,6 +55,7 @@ internal sealed partial class FakeApns : IApnsClient
         string? body, AlarmStopReason reason, CancellationToken ct)
     {
         Stops.Add(new StopPush(alarmId, title, subtitle, body, reason));
+        StopTokens.Add(cfg.Token); // Fork
         return Task.FromResult(Result);
     }
 

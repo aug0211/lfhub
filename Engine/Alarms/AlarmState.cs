@@ -10,7 +10,7 @@ public sealed record PendingFutureCarb(DateTime CarbDate, double Grams, DateTime
 /// Markers are shared by all alarms of a type, as in LoopFollow.
 /// Plain properties, so System.Text.Json round-trips it.
 /// </summary>
-public sealed class AlarmState
+public sealed partial class AlarmState
 {
     /// The alarm that is sounding, until snoozed or until it stops meeting its condition.
     public Guid? CurrentAlarmId { get; set; }

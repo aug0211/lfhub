@@ -436,6 +436,7 @@ public static partial class HubApi
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             await store.AlarmHandledAsync(device.Id, alarmId);
             engine.AlarmHandled(device.Id, alarmId);
+            await LinkedHandledAsync(ctx, engine, device, alarmId); // Fork: the phone and its watch.
             log.LogInformation("Alarm {Alarm} handled on {Device}", alarmId, device.Id);
             engine.Kick(device.PatientId, immediate: true);
             return Results.NoContent();

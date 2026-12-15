@@ -7,7 +7,7 @@ namespace LFHub.Api;
 /// app. Within API version 1 changes are additive: the app and the hub each use a feature only
 /// once the other side has reported it.
 /// </summary>
-public static class HubInfo
+public static partial class HubInfo
 {
     public const int Api = 1;
 

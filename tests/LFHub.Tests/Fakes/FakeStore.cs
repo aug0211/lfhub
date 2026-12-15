@@ -10,7 +10,7 @@ namespace LFHub.Tests.Fakes;
 /// writes the API makes (alarm upload, alarm handled). HubStoreTests checks the SQL
 /// itself against Postgres.
 /// </summary>
-internal sealed class FakeStore(TimeProvider time) : IHubStore
+internal sealed partial class FakeStore(TimeProvider time) : IHubStore
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 

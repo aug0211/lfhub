@@ -12,7 +12,7 @@ namespace LFHub.Db;
 /// All persistence for the hub. Secrets are sealed with <see cref="SecretBox"/>
 /// before they reach the database; device keys are stored only as SHA-256.
 /// </summary>
-public sealed class HubStore : IHubStore
+public sealed partial class HubStore : IHubStore
 {
     private static readonly string[] Migrations =
     [

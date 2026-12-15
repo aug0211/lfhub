@@ -27,15 +27,18 @@ public sealed partial class HubEngine
         return active with { LastPushAt = now, Subtitle = AlarmEvaluator.Subtitle(data, mmol, direction) };
     }
 
-    /// Fork: the least time between two watch complication pushes to a device, so a CGM that
+    /// Fork: the least time between two pushes to a watch complication token, so a CGM that
     /// reads every minute does not spend the watch's widget push budget five times as fast.
     private static readonly TimeSpan WatchPushGap = TimeSpan.FromMinutes(4);
 
     /// Fork: how long a token whose every topic was refused waits before it is tried again.
     private static readonly TimeSpan WatchTopicRetry = TimeSpan.FromHours(6);
 
-    /// Fork: the reading each device's watch complication was last pushed for, and when.
-    private readonly ConcurrentDictionary<Guid, ComplicationPush> _complicationPushes = new();
+    /// <summary>
+    /// Fork: the reading each watch complication token was last pushed for, and when. By token, so a
+    /// watch whose phone still relays its token and that sends its own gets one push per reading.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, ComplicationPush> _complicationPushes = new();
 
     /// Fork: what APNs said about each watch complication token.
     private readonly ConcurrentDictionary<string, ComplicationToken> _complicationTokens = new();
@@ -60,11 +63,11 @@ public sealed partial class HubEngine
             || WatchComplication.From(device.ClientSettings, apns.BundleId) is not { } watch) return;
         var now = UtcNow;
         if (state.NightscoutNewest is not { } newest || now - newest > RecentReading) return;
-        if (_complicationPushes.TryGetValue(device.Id, out var last)
+        if (_complicationPushes.TryGetValue(watch.Token, out var last)
             && (newest <= last.Reading || now - last.At < WatchPushGap)) return;
         var known = _complicationTokens.GetValueOrDefault(watch.Token);
         if (known?.PausedUntil is { } until && now < until) return;
-        _complicationPushes[device.Id] = new ComplicationPush(newest, now);
+        _complicationPushes[watch.Token] = new ComplicationPush(newest, now);
 
         var priority = known?.Priority ?? "10";
         IReadOnlyList<string> topics = known?.Topic is { } worked

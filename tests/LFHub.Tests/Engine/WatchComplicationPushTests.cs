@@ -168,6 +168,20 @@ public class WatchComplicationPushTests
     }
 
     [Fact]
+    public async Task SameTokenOnTwoDevices_IsPushedOncePerReading()
+    {
+        // The phone that still relays its watch's token, and the watch that sends its own.
+        var h = new EngineHarness();
+        WatchDevice(h);
+        WatchDevice(h);
+        await StartAsync(h, 120, 125);
+        Assert.Single(h.Apns.Widgets);
+
+        await NextReadingAsync(h, 130);
+        Assert.Equal(2, h.Apns.Widgets.Count);
+    }
+
+    [Fact]
     public async Task NoRegistration_IsNotPushed()
     {
         var h = new EngineHarness();

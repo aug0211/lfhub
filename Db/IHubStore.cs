@@ -1,7 +1,7 @@
 namespace LFHub.Db;
 
 /// <summary>The persistence the engine uses; <see cref="HubStore"/> implements it over Postgres.</summary>
-public interface IHubStore
+public partial interface IHubStore
 {
     Task<List<Patient>> PatientsWithSourceAsync();
     Task SaveLastReadingAsync(Guid patientId, DateTime at, int mgdl);

@@ -1,0 +1,16 @@
+using System.Diagnostics.CodeAnalysis;
+
+namespace LFHub.Api;
+
+public static partial class HubInfo
+{
+    /// <summary>
+    /// Fork: the hub sends a phone's alarm pushes to the watch the phone names, and an alarm handled
+    /// on either one is handled on both (<see cref="Engine.HubEngine.LinkedAlarmHandledAsync"/>).
+    /// </summary>
+    public const string WatchLink = "watchLink";
+
+    [SuppressMessage("Performance", "CA1810:Initialize reference type static fields inline",
+        Justification = "Adds the fork's features to the list in HubInfo.cs without changing its line.")]
+    static HubInfo() => Features = [.. Features, WatchLink];
+}

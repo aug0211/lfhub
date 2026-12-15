@@ -137,6 +137,7 @@ public sealed partial class HubEngine
         var alarmState = device.AlarmStateJson is { } json
             ? JsonSerializer.Deserialize(json, StoredJsonContext.Default.AlarmState) ?? new AlarmState()
             : new AlarmState();
+        ApplyWatchSnoozes(alarms, export.Alarms, alarmState, now); // Fork: snoozes begun on the watch.
 
         var stops = new List<(ActiveAlarm Alarm, AlarmStopReason Reason)>();
 
@@ -372,6 +373,7 @@ public sealed partial class HubEngine
             alarm.Sound, alarm.Symbol, alarm.Category, device.CriticalAlerts, alarm.Ring, !alarm.Repeat,
             receipt, ct);
         await TrackPushAsync(device.Id, result, PushKind.Alarm);
+        await MirrorAlarmAsync(device, alarm, ct); // Fork: the phone's watch gets it too.
         if (result.Delivered)
             _log.LogInformation("Alarm {Alarm} delivered to {Device} in {Ms} ms (attempt {Attempt})", alarm.AlarmId,
                 device.Id, result.Ms, result.Attempt);
@@ -414,6 +416,7 @@ public sealed partial class HubEngine
         var result = await _apns.SendAlarmStopAsync(device.Apns!, alarm.AlarmId, alarm.Title, alarm.Subtitle,
             alarm.Body, reason, ct);
         await TrackPushAsync(device.Id, result, PushKind.Device);
+        await MirrorStopAsync(device, alarm, reason, ct); // Fork: and the phone's watch.
         if (result.Delivered)
         {
             _failedStops.TryRemove((device.Id, alarm.AlarmId), out _);
