@@ -369,9 +369,10 @@ public sealed partial class HubEngine
     private async Task DeliverAlarmAsync(Device device, ActiveAlarm alarm, CancellationToken ct)
     {
         var receipt = await NewReceiptAsync(device.Id, alarm.AlarmId, alarm.FiredAt);
+        var critical = CriticalForPhone(device, alarm); // Fork: a critical alert with iOS's critical sound.
         var result = await _apns.SendAlarmAsync(device.Apns!, alarm.AlarmId, alarm.Title, alarm.Subtitle, alarm.Body,
-            alarm.Sound, alarm.Symbol, alarm.Category, device.CriticalAlerts, alarm.Ring, !alarm.Repeat,
-            receipt, ct);
+            critical ? "default" : alarm.Sound, alarm.Symbol, alarm.Category, device.CriticalAlerts || critical,
+            alarm.Ring, !alarm.Repeat, receipt, ct);
         await TrackPushAsync(device.Id, result, PushKind.Alarm);
         await MirrorAlarmAsync(device, alarm, receipt, result, ct); // Fork: the watch, if the phone does not confirm it.
         if (result.Delivered)
