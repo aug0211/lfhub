@@ -11,7 +11,7 @@ using Microsoft.Extensions.Time.Testing;
 namespace LFHub.Tests.Apns;
 
 /// The client's requests to APNs and its reading of the answers, against a fake APNs.
-public sealed class ApnsClientTests : IDisposable
+public sealed partial class ApnsClientTests : IDisposable
 {
     private static readonly DateTimeOffset Start = new(2026, 10, 24, 12, 0, 0, TimeSpan.Zero);
 

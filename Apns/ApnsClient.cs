@@ -39,7 +39,7 @@ public sealed record PushResult(bool Delivered, string Status, bool TokenInvalid
 /// <see cref="IdleTimeout"/> is closed, so pushes do not wait on a connection that a firewall or
 /// NAT on the way has silently forgotten.
 /// </summary>
-public sealed class ApnsClient : IApnsClient, IDisposable
+public sealed partial class ApnsClient : IApnsClient, IDisposable
 {
     private static readonly TimeSpan JwtLifetime = TimeSpan.FromMinutes(50);
     private static readonly TimeSpan MinJwtRenewal = TimeSpan.FromMinutes(20);

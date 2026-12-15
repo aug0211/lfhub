@@ -25,7 +25,7 @@ namespace LFHub.Engine.State;
 /// 6 hours. Without a Nightscout there is no socket and the BG poll is not stretched.
 /// A socket dataUpdate makes the endpoints it names due at once (<see cref="NotifyDataUpdate"/>).
 /// </remarks>
-public sealed class PatientState : IDisposable
+public sealed partial class PatientState : IDisposable
 {
     private enum Endpoint { Bg, Profile, DeviceStatus, Treatments, DbSize }
 
@@ -371,6 +371,7 @@ public sealed class PatientState : IDisposable
         var currentEntries = NotFuture(entries, nowUnix);
         LogFuture(entries.Count, currentEntries, entries);
         var nsData = Dedup(currentEntries);
+        NoteNightscoutNewest(nsData); // Fork: what the watch complication can show.
         if (dexData.Count > 0)
         {
             var oldestDexDate = dexData[^1].Date;

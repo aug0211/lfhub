@@ -5,7 +5,7 @@ using LFHub.Db;
 namespace LFHub.Tests.Fakes;
 
 /// Records every push the engine sends and answers each with <see cref="Result"/>.
-internal sealed class FakeApns : IApnsClient
+internal sealed partial class FakeApns : IApnsClient
 {
     public sealed record AlarmPush(Guid AlarmId, string Title, string Subtitle, string? Body, string? Sound,
         string? Symbol, string Category, bool Critical, bool Ring, bool RingOnce, string Receipt);

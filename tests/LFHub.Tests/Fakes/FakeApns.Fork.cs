@@ -1,0 +1,23 @@
+using LFHub.Apns;
+using LFHub.Db;
+
+namespace LFHub.Tests.Fakes;
+
+internal sealed partial class FakeApns
+{
+    public sealed record WidgetPush(string Token, string Topic, string Priority, string Environment);
+
+    /// Fork: the watch complication pushes, in the order they went out.
+    public List<WidgetPush> Widgets { get; } = [];
+
+    /// Fork: answers each watch complication push; <see cref="Result"/> when unset.
+    public Func<WidgetPush, PushResult>? WidgetResult { get; set; }
+
+    public Task<PushResult> SendWidgetsAsync(ApnsConfig cfg, string token, string topic, string priority,
+        CancellationToken ct)
+    {
+        var push = new WidgetPush(token, topic, priority, cfg.Environment);
+        Widgets.Add(push);
+        return Task.FromResult(WidgetResult?.Invoke(push) ?? Result);
+    }
+}

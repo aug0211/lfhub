@@ -17,7 +17,7 @@ public enum AlarmStopReason
 }
 
 /// <summary>The pushes the engine sends; <see cref="ApnsClient"/> sends them to APNs.</summary>
-public interface IApnsClient
+public partial interface IApnsClient
 {
     Task<PushResult> SendBadgeAsync(ApnsConfig cfg, int badge, CancellationToken ct);
 
