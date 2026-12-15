@@ -17,6 +17,8 @@ public sealed class AlarmState
     public string? CurrentAlarmTitleOverride { get; set; }
     /// Date of the reading a BG-based alarm last fired on.
     public DateTime? LastBGAlarmTime { get; set; }
+    /// Fork: date of the reading the current alarm last alerted on (LFHUB_ALERT_PER_READING).
+    public DateTime? CurrentAlarmReading { get; set; }
 
     /// <summary>
     /// When the hub last ran a BG fetch, successful or not. Set by the caller,

@@ -1,11 +1,12 @@
+using System.Text.Json.Nodes;
 using LFHub.Apns;
 using LFHub.Engine.Alarms;
 
 namespace LFHub.Tests.Engine;
 
 /// <summary>
-/// Fork: with <c>LFHUB_ALERT_PER_READING</c>, a repeating BG alarm alerts once per new
-/// reading that still meets it, with that reading's BG, and not in between.
+/// Fork: with <c>LFHUB_ALERT_PER_READING</c>, a repeating alarm of any type alerts once per
+/// new reading that still meets it, with that reading's BG, and not in between.
 /// </summary>
 public class AlertPerReadingTests
 {
@@ -70,6 +71,61 @@ public class AlertPerReadingTests
         h.NextReading(68);
         await h.NewDataAsync();
         Assert.Single(h.Apns.Alarms);
+    }
+
+    /// A device with a phone battery alarm (below 20%) that fires on the first check, and
+    /// the phone's receipt. Unlike a BG alarm, its condition holds check after check.
+    private static async Task<(EngineHarness H, Alarm Alarm)> FiredBatteryAsync()
+    {
+        var h = new EngineHarness(alertPerReading: true);
+        var battery = Alarm.Create(AlarmType.Battery);
+        battery.Threshold = 20;
+        h.AlarmDevice([battery]);
+        h.Nightscout.Route("/api/v1/devicestatus.json", _ => new JsonArray(new JsonObject
+        {
+            ["created_at"] = h.Now.ToString("O"),
+            ["pump"] = new JsonObject { ["clock"] = h.Now.ToString("O") },
+            ["uploader"] = new JsonObject { ["battery"] = 10 },
+        }).ToJsonString());
+        h.Readings(120, 120);
+        await h.ReconcileAsync();
+        await h.NewDataAsync();
+        Assert.True(h.Store.Receipt(Assert.Single(h.Apns.Alarms).Receipt));
+        return (h, battery);
+    }
+
+    [Fact]
+    public async Task RepeatingBatteryAlarm_AlertsOncePerReading()
+    {
+        var (h, battery) = await FiredBatteryAsync();
+        await h.TicksAsync(TimeSpan.FromMinutes(3));
+        Assert.Single(h.Apns.Alarms);
+
+        h.NextReading(121);
+        await h.NewDataAsync();
+        Assert.Equal(2, h.Apns.Alarms.Count);
+        Assert.Equal(battery.Id, h.Apns.Alarms[1].AlarmId);
+        Assert.Empty(h.Apns.Stops);
+    }
+
+    [Fact]
+    public async Task MissedReading_AlertsOnce()
+    {
+        var h = new EngineHarness(alertPerReading: true);
+        var missed = Alarm.Create(AlarmType.MissedReading);
+        h.AlarmDevice([missed]);
+        h.Readings(120, 121);
+        await h.ReconcileAsync();
+        await h.NewDataAsync();
+        for (var i = 0; i < 60 && h.Apns.Alarms.Count == 0; i++)
+        {
+            h.Advance(TimeSpan.FromSeconds(30));
+            await h.TickAsync();
+        }
+        Assert.True(h.Store.Receipt(Assert.Single(h.Apns.Alarms).Receipt));
+
+        await h.TicksAsync(TimeSpan.FromMinutes(10));
+        Assert.Equal(missed.Id, Assert.Single(h.Apns.Alarms).AlarmId);
     }
 
     [Fact]

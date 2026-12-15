@@ -84,7 +84,7 @@ public sealed partial class HubEngine : BackgroundService
     public bool AllowPrivateSources { get; init; }
 
     /// <summary>
-    /// Fork: a repeating BG alarm alerts once per new reading that still meets it, rather
+    /// Fork: a repeating alarm alerts once per new reading that still meets it, rather
     /// than every minute (<c>LFHUB_ALERT_PER_READING</c>).
     /// </summary>
     public bool AlertPerReading { get; init; }

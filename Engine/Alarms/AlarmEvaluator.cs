@@ -65,7 +65,7 @@ public static class AlarmEvaluator
     /// inputs are not modified. <paramref name="timeZone"/> is the phone's and
     /// decides day and night; <paramref name="mmol"/> is the unit the BG thresholds are
     /// compared in and the text is written in. With <paramref name="alertPerReading"/>, a
-    /// repeating BG alarm that is still met fires again on each new reading.
+    /// repeating alarm that is still met fires again once on each new reading.
     /// </summary>
     public static AlarmEvaluation Evaluate(IReadOnlyList<Alarm> alarms, AlarmConfiguration config,
         AlarmData data, AlarmState state, DateTime nowUtc, TimeZoneInfo timeZone, bool mmol,
@@ -128,15 +128,18 @@ public static class AlarmEvaluator
                 {
                     s.CurrentAlarmTitleOverride = title;
                     fire = Trigger(alarm, config, data, now, timeZone, mmol, text, title, isPhaseChange: true);
+                    s.CurrentAlarmReading = latest?.Date; // Fork: the reading it alerted on.
                 }
-                else if (alertPerReading && AlertsPerReading(type) && latest != null)
+                else if (alertPerReading && latest != null
+                         && !(s.CurrentAlarmReading is { } alerted && latest.Date <= alerted))
                 {
-                    // Fork: still met on a new reading, a repeating BG alarm alerts again, once for it.
+                    // Fork: still met on a new reading, a repeating alarm alerts again, once for it.
                     var again = Trigger(alarm, config, data, now, timeZone, mmol, text, title, isPhaseChange: false);
                     if (again.PlaySound && again.RepeatSound)
                     {
                         fire = again;
-                        s.LastBGAlarmTime = latest.Date;
+                        s.CurrentAlarmReading = latest.Date;
+                        if (type.IsBgBased()) s.LastBGAlarmTime = latest.Date;
                     }
                 }
                 break;
@@ -145,6 +148,7 @@ public static class AlarmEvaluator
             s.CurrentAlarmTitleOverride = title;
             s.CurrentAlarmId = alarm.Id;
             fire = Trigger(alarm, config, data, now, timeZone, mmol, text, title, isPhaseChange: false);
+            s.CurrentAlarmReading = latest?.Date; // Fork: the reading it alerted on.
 
             if (type.IsBgBased() && latest != null) s.LastBGAlarmTime = latest.Date;
             if (type == AlarmType.Temporary) disable.Add(alarm.Id);
@@ -238,13 +242,6 @@ public static class AlarmEvaluator
             _ => true,
         };
     }
-
-    /// <summary>
-    /// Fork: the alarms that alert once per reading while they repeat, rather than every
-    /// minute: those on the BG value or its rate of change.
-    /// </summary>
-    internal static bool AlertsPerReading(AlarmType type) =>
-        type is AlarmType.Low or AlarmType.High or AlarmType.FastDrop or AlarmType.FastRise;
 
     private static AlarmFiring Trigger(Alarm alarm, AlarmConfiguration config, AlarmData data, DateTime now,
         TimeZoneInfo timeZone, bool mmol, AlarmTextContext? text, string? titleOverride, bool isPhaseChange)

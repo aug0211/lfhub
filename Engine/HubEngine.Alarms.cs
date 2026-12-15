@@ -201,8 +201,7 @@ public sealed partial class HubEngine
                 fire.ActionTitle == "Acknowledge" ? "lfhub-ack" : "category", fire.PlaySound,
                 fire.PlaySound && fire.RepeatSound, now, now, null,
                 DisabledWhenFired: disable.Contains(fire.AlarmId),
-                PerReading: AlertPerReading && AlarmEvaluator.AlertsPerReading(fire.Type) && fire.PlaySound
-                    && fire.RepeatSound);
+                PerReading: AlertPerReading && fire.PlaySound && fire.RepeatSound);
         }
         else if (RepeatDue(active, now))
         {
