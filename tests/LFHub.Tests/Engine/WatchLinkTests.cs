@@ -201,6 +201,9 @@ public class WatchLinkTests
         await HoldRunsOutAsync(h);
         Assert.Equal([PhoneToken, WatchToken], h.Apns.AlarmTokens);
         Assert.Equal((false, critical), (h.Apns.Alarms[0].Critical, h.Apns.Alarms[1].Critical));
+        Assert.Contains(h.Logs.Logger.Lines, l => l.Contains(
+            $"delivered to its watch {watch.Id} as {(critical ? "a critical alert" : "time sensitive")}:",
+            StringComparison.Ordinal));
     }
 
     [Fact]

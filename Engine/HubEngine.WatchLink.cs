@@ -214,8 +214,8 @@ public sealed partial class HubEngine
         if (result.Delivered)
         {
             _watchAlarms[(watch.Id, alarm.AlarmId)] = alarm;
-            _log.LogInformation("Alarm {Alarm} of {Device} delivered to its watch {Watch}: {Why}", alarm.AlarmId,
-                phone.Id, watch.Id, why);
+            _log.LogInformation("Alarm {Alarm} of {Device} delivered to its watch {Watch} as {Level}: {Why}",
+                alarm.AlarmId, phone.Id, watch.Id, critical ? "a critical alert" : "time sensitive", why);
         }
         else
         {
