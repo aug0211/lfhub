@@ -24,9 +24,10 @@ public sealed partial class HubEngine
     private static TimeSpan DueSlack => Tick / 2;
 
     /// A sounding alarm is due to be delivered again: one that repeats, or one whose
-    /// delivery the phone has not confirmed, a minute after its last push.
+    /// delivery the phone has not confirmed, a minute after its last push. Fork: one that
+    /// alerts per reading repeats only with the next reading, as the evaluator fires it.
     private static bool RepeatDue([NotNullWhen(true)] ActiveAlarm? active, DateTime now) =>
-        active is { ConditionCleared: false } && (active.Repeat || active.DeliveredAt is null) &&
+        active is { ConditionCleared: false } && ((active.Repeat && !active.PerReading) || active.DeliveredAt is null) &&
         now - active.LastPushAt >= AlarmRepeatInterval - DueSlack;
 
     /// <summary>
@@ -172,7 +173,7 @@ public sealed partial class HubEngine
             // is left out of the check and stays the current alarm.
             var evaluated = selfDisabled is { } sounding ? alarms.Where(a => a.Id != sounding).ToList() : alarms;
             evaluation = AlarmEvaluator.Evaluate(evaluated, config, data, alarmState, now, settings.TimeZone,
-                settings.Mmol, new AlarmTextContext(state.LatestDirection, cgmState));
+                settings.Mmol, new AlarmTextContext(state.LatestDirection, cgmState), AlertPerReading);
             alarmState = evaluation.State;
             disable = evaluation.DisableAlarms;
 
@@ -199,7 +200,9 @@ public sealed partial class HubEngine
                 fire.PlaySound ? NotificationSoundName(fire.SoundFile) : "default", fire.Type.SymbolName(),
                 fire.ActionTitle == "Acknowledge" ? "lfhub-ack" : "category", fire.PlaySound,
                 fire.PlaySound && fire.RepeatSound, now, now, null,
-                DisabledWhenFired: disable.Contains(fire.AlarmId));
+                DisabledWhenFired: disable.Contains(fire.AlarmId),
+                PerReading: AlertPerReading && AlarmEvaluator.AlertsPerReading(fire.Type) && fire.PlaySound
+                    && fire.RepeatSound);
         }
         else if (RepeatDue(active, now))
         {

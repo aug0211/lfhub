@@ -118,6 +118,7 @@ public sealed class LiveActivityState
 /// <param name="DisabledWhenFired">
 /// The alarm turned itself off when it fired (Temporary); it sounds until it is snoozed or handled.
 /// </param>
+/// <param name="PerReading">Fork: it repeats with each new reading that still meets it, not every minute.</param>
 public sealed record ActiveAlarm(
     Guid AlarmId,
     string Title,
@@ -133,4 +134,5 @@ public sealed record ActiveAlarm(
     string? LastPushStatus,
     bool ConditionCleared = false,
     bool DisabledWhenFired = false,
-    DateTime? DeliveredAt = null);
+    DateTime? DeliveredAt = null,
+    bool PerReading = false);

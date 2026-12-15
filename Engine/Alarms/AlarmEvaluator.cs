@@ -64,11 +64,12 @@ public static class AlarmEvaluator
     /// One alarm-check tick, as AlarmManager.checkAlarms does it. Pure: the
     /// inputs are not modified. <paramref name="timeZone"/> is the phone's and
     /// decides day and night; <paramref name="mmol"/> is the unit the BG thresholds are
-    /// compared in and the text is written in.
+    /// compared in and the text is written in. With <paramref name="alertPerReading"/>, a
+    /// repeating BG alarm that is still met fires again on each new reading.
     /// </summary>
     public static AlarmEvaluation Evaluate(IReadOnlyList<Alarm> alarms, AlarmConfiguration config,
         AlarmData data, AlarmState state, DateTime nowUtc, TimeZoneInfo timeZone, bool mmol,
-        AlarmTextContext? text = null)
+        AlarmTextContext? text = null, bool alertPerReading = false)
     {
         var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         data = data with { Mmol = mmol };
@@ -127,6 +128,16 @@ public static class AlarmEvaluator
                 {
                     s.CurrentAlarmTitleOverride = title;
                     fire = Trigger(alarm, config, data, now, timeZone, mmol, text, title, isPhaseChange: true);
+                }
+                else if (alertPerReading && AlertsPerReading(type) && latest != null)
+                {
+                    // Fork: still met on a new reading, a repeating BG alarm alerts again, once for it.
+                    var again = Trigger(alarm, config, data, now, timeZone, mmol, text, title, isPhaseChange: false);
+                    if (again.PlaySound && again.RepeatSound)
+                    {
+                        fire = again;
+                        s.LastBGAlarmTime = latest.Date;
+                    }
                 }
                 break;
             }
@@ -227,6 +238,13 @@ public static class AlarmEvaluator
             _ => true,
         };
     }
+
+    /// <summary>
+    /// Fork: the alarms that alert once per reading while they repeat, rather than every
+    /// minute: those on the BG value or its rate of change.
+    /// </summary>
+    internal static bool AlertsPerReading(AlarmType type) =>
+        type is AlarmType.Low or AlarmType.High or AlarmType.FastDrop or AlarmType.FastRise;
 
     private static AlarmFiring Trigger(Alarm alarm, AlarmConfiguration config, AlarmData data, DateTime now,
         TimeZoneInfo timeZone, bool mmol, AlarmTextContext? text, string? titleOverride, bool isPhaseChange)

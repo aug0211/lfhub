@@ -24,6 +24,9 @@ var dataSource = new NpgsqlDataSourceBuilder(Required("DatabaseConnectionstring"
 var box = new SecretBox(Required("LFHUB_MASTER_KEY"));
 var allowPrivateSources = string.Equals(builder.Configuration["LFHUB_ALLOW_PRIVATE_NIGHTSCOUT"], "true",
     StringComparison.OrdinalIgnoreCase);
+// Fork: repeating BG alarms alert once per new reading.
+var alertPerReading = string.Equals(builder.Configuration["LFHUB_ALERT_PER_READING"], "true",
+    StringComparison.OrdinalIgnoreCase);
 
 builder.Services.AddResponseCompression(o =>
 {
@@ -41,6 +44,7 @@ builder.Services.AddSingleton(sp => new HubEngine(sp.GetRequiredService<IHubStor
     sp.GetRequiredService<IApnsClient>(), sp.GetRequiredService<ILoggerFactory>(), sp.GetRequiredService<TimeProvider>())
 {
     AllowPrivateSources = allowPrivateSources,
+    AlertPerReading = alertPerReading,
 });
 builder.Services.AddHostedService(sp => sp.GetRequiredService<HubEngine>());
 

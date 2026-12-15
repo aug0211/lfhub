@@ -26,8 +26,9 @@ internal sealed class EngineHarness
 
     private readonly List<(DateTime At, int Sgv)> _readings = [];
 
-    public EngineHarness(TimeSpan? refreshDeadline = null)
+    public EngineHarness(TimeSpan? refreshDeadline = null, bool alertPerReading = false)
     {
+        _alertPerReading = alertPerReading;
         Store = new FakeStore(Time);
         Patient = new Patient(Guid.NewGuid(), "Test patient", "https://ns.example.org", null);
         Store.Patients.Add(Patient);
@@ -45,6 +46,7 @@ internal sealed class EngineHarness
     }
 
     private readonly TimeSpan _refreshDeadline;
+    private readonly bool _alertPerReading;
 
     private HubEngine NewEngine() => new(Store, Apns, Logs, Time)
     {
@@ -52,6 +54,7 @@ internal sealed class EngineHarness
         FollowStreams = false,
         RefreshDeadline = _refreshDeadline,
         EngineLockRetry = TimeSpan.FromMilliseconds(20),
+        AlertPerReading = _alertPerReading,
     };
 
     /// A restarted hub: a new engine over the same store, APNs and Nightscout, with nothing in memory.
