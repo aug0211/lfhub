@@ -67,11 +67,11 @@ public sealed partial class ApnsClientTests
 
     /// Fork: a page with a voice clip says so, with the clip's length in whole seconds, and names the clip.
     [Theory]
-    [InlineData(false, 7400, "Voice message, 7 s")]
-    [InlineData(true, 7500, "Voice message to everyone, 8 s")]
-    [InlineData(false, 0, "Voice message, 1 s")]
-    [InlineData(false, 400, "Voice message, 1 s")]
-    [InlineData(true, 60000, "Voice message to everyone, 60 s")]
+    [InlineData(false, 7400, "Voice message, 7s")]
+    [InlineData(true, 7500, "Voice message to everyone, 8s")]
+    [InlineData(false, 0, "Voice message, 1s")]
+    [InlineData(false, 400, "Voice message, 1s")]
+    [InlineData(true, 60000, "Voice message to everyone, 60s")]
     public async Task PagePush_WithVoice_NamesTheClipAndSaysSo(bool toAll, int ms, string body)
     {
         var payload = await PagePayloadAsync(Page(toAll, ms));

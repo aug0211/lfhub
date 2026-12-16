@@ -46,7 +46,7 @@ public sealed record PageVoice(Guid Id, int Ms, string Token)
     /// plays it within this long, once.
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
 
-    /// The clip's length in whole seconds, at least one, for the alert ("Voice message, 7 s").
+    /// The clip's length in whole seconds, at least one, for the alert ("Voice message, 7s").
     public int Seconds => Math.Max(1, (int)Math.Round(Ms / 1000.0, MidpointRounding.AwayFromZero));
 
     /// Leaves the token out, so a page or clip that is logged or printed never shows it.

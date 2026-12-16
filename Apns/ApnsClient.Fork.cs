@@ -53,8 +53,8 @@ public sealed partial class ApnsClient
         if (page.Voice is { } voice)
         {
             alert["body"] = page.ToAll
-                ? $"Voice message to everyone, {voice.Seconds} s"
-                : $"Voice message, {voice.Seconds} s";
+                ? $"Voice message to everyone, {voice.Seconds}s"
+                : $"Voice message, {voice.Seconds}s";
             lfPage["voice"] = new JsonObject
             {
                 ["id"] = voice.Id.ToString().ToUpperInvariant(),
