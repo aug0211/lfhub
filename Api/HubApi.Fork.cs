@@ -4,6 +4,19 @@ using LFHub.Engine;
 
 namespace LFHub.Api;
 
+/// <summary>Fork: POST /v1/pager/page: "all", or the id of the person to page.</summary>
+public sealed record PageRequest(string? To);
+
+/// <summary>Fork: how a page went: the people it reached of those it went to.</summary>
+public sealed record PageResponse(int Reached, int People, DateTime At);
+
+/// <summary>Fork: a person Pager can page: one of the patient's phones.</summary>
+/// <param name="Me">The person who asked.</param>
+/// <param name="HasWatch">Pages go to the person's watch.</param>
+public sealed record PagerPersonEntry(Guid Id, string Name, bool Me, bool HasWatch);
+
+public sealed record PagerPeopleResponse(IEnumerable<PagerPersonEntry> People);
+
 public static partial class HubApi
 {
     /// <summary>
@@ -70,6 +83,43 @@ public static partial class HubApi
             }
             log.LogInformation("A watch joins with the invite of {Device}", phone.Id);
             return await JoinAsync(store, engine, log, invite.PatientId, req.DeviceName, null, null, Roles.Member);
+        });
+
+        MapPager(v1, time);
+    }
+
+    /// <summary>
+    /// Fork: Pager, for any device of any role. GET /v1/pager/people lists the people a page can go
+    /// to; POST /v1/pager/page pages one of them, or with "all", everyone but the sender
+    /// (<see cref="HubEngine.PageAsync"/>).
+    /// </summary>
+    private static void MapPager(RouteGroupBuilder v1, TimeProvider time)
+    {
+        // A page takes a 3 second hold on the watch: a few a minute per device is plenty.
+        var pages = new SlidingWindowLimiter<Guid>(6, TimeSpan.FromMinutes(1), time);
+
+        v1.MapGet("/pager/people", async (HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var people = await engine.PagerPeopleAsync(device);
+            return Results.Ok(new PagerPeopleResponse(
+                people.Select(p => new PagerPersonEntry(p.Id, p.Name, p.Me, p.HasWatch)).ToList()));
+        });
+
+        v1.MapPost("/pager/page", async (PageRequest req, HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!pages.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages");
+            Guid? to = null;
+            if (!string.Equals(req.To?.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!Guid.TryParse(req.To, out var id))
+                    return Results.Problem("to: \"all\" or the id of a person", statusCode: 400);
+                to = id;
+            }
+            var outcome = await engine.PageAsync(device, to, CancellationToken.None);
+            if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
+            return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
         });
     }
 }

@@ -26,4 +26,16 @@ internal sealed partial class FakeApns
         Widgets.Add(push);
         return Task.FromResult(WidgetResult?.Invoke(push) ?? Result);
     }
+
+    /// Fork: the pages, with the device token each went to, in the order they went out.
+    public List<(string Token, PagePush Page)> Pages { get; } = [];
+
+    /// Fork: answers each page push by its device token; <see cref="Result"/> when unset.
+    public Func<string, PushResult>? PageResult { get; set; }
+
+    public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, CancellationToken ct)
+    {
+        Pages.Add((cfg.Token, page));
+        return Task.FromResult(PageResult?.Invoke(cfg.Token) ?? Result);
+    }
 }

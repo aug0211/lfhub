@@ -20,4 +20,50 @@ public sealed partial class ApnsClient
         var payload = new JsonObject { ["aps"] = new JsonObject { ["content-changed"] = true } };
         return SendAsync(cfg, token, topic, payload, "widgets", priority, ct, headers);
     }
+
+    /// Fork: the Pager chirp, in the LoopFollow app and in its watch app.
+    internal const string PageSound = "Pager_Chirp.wav";
+
+    /// Fork: the notification category of a page, in the LoopFollow app and in its watch app.
+    internal const string PageCategory = "lfhub-page";
+
+    /// Fork: a page not delivered within this is not delivered late.
+    private static readonly TimeSpan PagePushLifetime = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// Fork: a page, time sensitive, with the Pager chirp. `mutable-content` routes it through the
+    /// watch app's notification service extension, which names the sender as the watch's Pager
+    /// does and readies the button that pages them back; `lfPage` carries who paged and when.
+    /// </summary>
+    public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, CancellationToken ct)
+    {
+        var alert = new JsonObject { ["title"] = $"{page.FromName} paged you" };
+        if (page.ToAll) alert["body"] = "Paged everyone";
+        var payload = new JsonObject
+        {
+            ["aps"] = new JsonObject
+            {
+                ["alert"] = alert,
+                ["sound"] = PageSound,
+                ["category"] = PageCategory,
+                ["thread-id"] = PageCategory,
+                ["interruption-level"] = "time-sensitive",
+                ["mutable-content"] = 1,
+            },
+            ["lfPage"] = new JsonObject
+            {
+                ["id"] = page.PageId.ToString().ToUpperInvariant(),
+                ["from"] = page.FromId.ToString().ToUpperInvariant(),
+                ["fromName"] = page.FromName,
+                ["all"] = page.ToAll,
+                ["at"] = new DateTimeOffset(page.At, TimeSpan.Zero).ToUnixTimeSeconds(),
+            },
+        };
+        var headers = new Dictionary<string, string>
+        {
+            ["apns-expiration"] = _time.GetUtcNow().Add(PagePushLifetime).ToUnixTimeSeconds()
+                .ToString(CultureInfo.InvariantCulture),
+        };
+        return SendAsync(cfg, cfg.Token, cfg.BundleId, payload, "alert", "10", ct, headers);
+    }
 }

@@ -11,4 +11,16 @@ public partial interface IApnsClient
     /// </summary>
     Task<PushResult> SendWidgetsAsync(ApnsConfig cfg, string token, string topic, string priority,
         CancellationToken ct);
+
+    /// <summary>
+    /// Fork: a page from a family member (<see cref="LFHub.Engine.HubEngine.PageAsync"/>): a
+    /// time-sensitive notification with the Pager chirp, to the device <paramref name="cfg"/> names.
+    /// </summary>
+    Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, CancellationToken ct);
 }
+
+/// <summary>Fork: one page, as each person it goes to gets it.</summary>
+/// <param name="FromId">The person who paged: their phone's device id, or the watch's own with no phone naming it.</param>
+/// <param name="FromName">That device's name on the hub.</param>
+/// <param name="ToAll">The page went to everyone, not this person alone.</param>
+public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool ToAll, DateTime At);
