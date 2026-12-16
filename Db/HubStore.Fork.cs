@@ -30,6 +30,15 @@ public sealed partial class HubStore
         await cmd.ExecuteNonQueryAsync();
     }
 
+    /// <summary>Fork: the name a device gives itself (PUT /v1/device/name).</summary>
+    public async Task RenameDeviceAsync(Guid deviceId, string name)
+    {
+        await using var cmd = _ds.CreateCommand("UPDATE lfhub.devices SET name = @n WHERE id = @id");
+        cmd.Parameters.AddWithValue("n", name);
+        cmd.Parameters.AddWithValue("id", deviceId);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     public async Task<bool> ReceiptOutstandingAsync(string tokenHash)
     {
         await using var cmd = _ds.CreateCommand(

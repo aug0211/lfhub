@@ -88,6 +88,7 @@ public static class HubJson
 [JsonSerializable(typeof(ProblemDetails))]
 [JsonSerializable(typeof(ActiveAlarm))]
 [JsonSerializable(typeof(DateTime))]
+[JsonSerializable(typeof(DeviceNameRequest))] // Fork: device names
 [JsonSerializable(typeof(PageRequest))] // Fork: Pager
 [JsonSerializable(typeof(PageResponse))] // Fork: Pager
 [JsonSerializable(typeof(PagerPeopleResponse))] // Fork: Pager

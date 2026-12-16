@@ -4,6 +4,9 @@ using LFHub.Engine;
 
 namespace LFHub.Api;
 
+/// <summary>Fork: PUT /v1/device/name: the name a device gives itself.</summary>
+public sealed record DeviceNameRequest(string? Name);
+
 /// <summary>Fork: POST /v1/pager/page: "all", or the id of the person to page.</summary>
 public sealed record PageRequest(string? To);
 
@@ -83,6 +86,23 @@ public static partial class HubApi
             }
             log.LogInformation("A watch joins with the invite of {Device}", phone.Id);
             return await JoinAsync(store, engine, log, invite.PatientId, req.DeviceName, null, null, Roles.Member);
+        });
+
+        // A device names itself, as a watch does once it knows whose it is ("Dad's Apple Watch
+        // Ultra 3"): one to 64 characters, trimmed, as at joining.
+        v1.MapPut("/device/name", async (DeviceNameRequest req, HttpContext ctx, HubStore store,
+            ILogger<HubEngine> log) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (string.IsNullOrWhiteSpace(req.Name))
+                return Results.Problem("name: one to 64 characters", statusCode: 400);
+            var name = Clean(req.Name, "Device");
+            if (name != device.Name)
+            {
+                await store.RenameDeviceAsync(device.Id, name);
+                log.LogInformation("Device {Device} renamed itself", device.Id);
+            }
+            return Results.NoContent();
         });
 
         MapPager(v1, time);
