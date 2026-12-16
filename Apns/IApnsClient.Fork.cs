@@ -14,7 +14,7 @@ public partial interface IApnsClient
 
     /// <summary>
     /// Fork: a page from a family member (<see cref="LFHub.Engine.HubEngine.PageAsync"/>) with the
-    /// Pager chirp, to the device <paramref name="cfg"/> names: a critical alert, which sounds
+    /// Pager beep, to the device <paramref name="cfg"/> names: a critical alert, which sounds
     /// through silent mode, where the device allows those, else time sensitive.
     /// </summary>
     Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct);

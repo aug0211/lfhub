@@ -21,8 +21,8 @@ public sealed partial class ApnsClient
         return SendAsync(cfg, token, topic, payload, "widgets", priority, ct, headers);
     }
 
-    /// Fork: the Pager chirp, in the LoopFollow app and in its watch app.
-    internal const string PageSound = "Pager_Chirp.wav";
+    /// Fork: the Pager beep, a two-way radio's roger beep, in the LoopFollow app and in its watch app.
+    internal const string PageSound = "Pager_Beep.wav";
 
     /// Fork: the notification category of a page, in the LoopFollow app and in its watch app.
     internal const string PageCategory = "lfhub-page";
@@ -31,7 +31,7 @@ public sealed partial class ApnsClient
     private static readonly TimeSpan PagePushLifetime = TimeSpan.FromMinutes(30);
 
     /// <summary>
-    /// Fork: a page with the Pager chirp, a critical alert where the device allows those, else time
+    /// Fork: a page with the Pager beep, a critical alert where the device allows those, else time
     /// sensitive. `mutable-content` routes it through the
     /// watch app's notification service extension, which names the sender as the watch's Pager
     /// does and readies the button that pages them back; `lfPage` carries who paged and when.
