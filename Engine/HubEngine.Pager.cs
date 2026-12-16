@@ -37,8 +37,8 @@ public sealed partial class HubEngine
     internal const int MaxVoiceClips = 200;
 
     /// <summary>
-    /// Voice clips by id, in memory only, each until its page's push expires
-    /// (<see cref="PagePush.Lifetime"/>). A restart of the hub, such as Heroku's daily dyno
+    /// Voice clips by id, in memory only, each for five minutes after its page
+    /// (<see cref="PageVoice.Lifetime"/>). A restart of the hub, such as Heroku's daily dyno
     /// restart, drops them: a page whose clip is gone still rings, and its clip cannot be fetched.
     /// </summary>
     private readonly ConcurrentDictionary<Guid, HeldClip> _voiceClips = new();
@@ -112,7 +112,7 @@ public sealed partial class HubEngine
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var id = Guid.NewGuid();
-        _voiceClips[id] = new HeldClip(clip.Audio, clip.Ms, VoiceTokenHash(token), at + PagePush.Lifetime,
+        _voiceClips[id] = new HeldClip(clip.Audio, clip.Ms, VoiceTokenHash(token), at + PageVoice.Lifetime,
             Interlocked.Increment(ref _voiceClipOrder));
         var over = _voiceClips.Count - MaxVoiceClips;
         if (over > 0)

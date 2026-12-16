@@ -117,7 +117,7 @@ public class PagerVoiceTests
         Assert.True(none.IsEmpty);
         Assert.False(h.Engine.TryGetVoiceClip(Guid.NewGuid(), voice.Token, out _));
 
-        h.Advance(PagePush.Lifetime - TimeSpan.FromSeconds(1));
+        h.Advance(PageVoice.Lifetime - TimeSpan.FromSeconds(1));
         Assert.True(h.Engine.TryGetVoiceClip(voice.Id, voice.Token, out _));
         h.Advance(TimeSpan.FromSeconds(1));
         Assert.False(h.Engine.TryGetVoiceClip(voice.Id, voice.Token, out _));

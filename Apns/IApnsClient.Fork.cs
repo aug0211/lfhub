@@ -29,7 +29,7 @@ public partial interface IApnsClient
 public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool ToAll, DateTime At,
     PageVoice? Voice = null)
 {
-    /// A page not delivered within this is not delivered late; its voice clip is kept as long.
+    /// A page not delivered within this is not delivered late.
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
 }
 
@@ -42,6 +42,10 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
 /// <param name="Token">The clip's bearer capability, base64url; never logged.</param>
 public sealed record PageVoice(Guid Id, int Ms, string Token)
 {
+    /// A voice message is for now: the hub keeps the clip this long after the page, and the watch
+    /// plays it within this long, once.
+    public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
+
     /// The clip's length in whole seconds, at least one, for the alert ("Voice message, 7 s").
     public int Seconds => Math.Max(1, (int)Math.Round(Ms / 1000.0, MidpointRounding.AwayFromZero));
 

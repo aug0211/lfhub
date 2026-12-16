@@ -91,12 +91,18 @@ public static partial class HubApi
     /// <summary>
     /// Fork: Pager, for any device of any role. GET /v1/pager/people lists the people a page can go
     /// to; POST /v1/pager/page pages one of them, or with "all", everyone but the sender
-    /// (<see cref="HubEngine.PageAsync"/>).
+    /// (<c>HubEngine.PageAsync</c>). POST /v1/pager/voice does the same with a voice clip, which the
+    /// people paged fetch at GET /v1/pager/voice/{id} with the token their page carries.
     /// </summary>
     private static void MapPager(RouteGroupBuilder v1, TimeProvider time)
     {
-        // A page takes a 3 second hold on the watch: a few a minute per device is plenty.
+        // A page takes a 3 second hold on the watch: a few a minute per device is plenty. Pages with
+        // and without a voice clip count together.
         var pages = new SlidingWindowLimiter<Guid>(6, TimeSpan.FromMinutes(1), time);
+        // Voice clip fetches, per caller and across the hub. The token is the credential, so these
+        // take no device key: a family's devices fetch a few a minute.
+        var clipFetches = new SlidingWindowLimiter<string>(60, TimeSpan.FromMinutes(1), time);
+        var allClipFetches = new SlidingWindowLimiter<string>(600, TimeSpan.FromMinutes(1), time);
 
         v1.MapGet("/pager/people", async (HttpContext ctx, HubStore store, HubEngine engine) =>
         {
@@ -110,16 +116,104 @@ public static partial class HubApi
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             if (!pages.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages");
-            Guid? to = null;
-            if (!string.Equals(req.To?.Trim(), "all", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!Guid.TryParse(req.To, out var id))
-                    return Results.Problem("to: \"all\" or the id of a person", statusCode: 400);
-                to = id;
-            }
+            if (!TryPageTarget(req.To, out var to)) return BadPageTarget();
             var outcome = await engine.PageAsync(device, to, CancellationToken.None);
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
             return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
         });
+
+        // A page with a voice clip, in one request: ?to= as for /pager/page, ?ms= the clip's length,
+        // and the clip itself as the body.
+        v1.MapPost("/pager/voice", async (HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!pages.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages");
+            if (!TryPageTarget(ctx.Request.Query["to"].ToString(), out var to)) return BadPageTarget();
+            if (await ReadVoiceClipAsync(ctx.Request, ctx.RequestAborted) is not { } audio)
+            {
+                return Results.Problem(
+                    $"the body: an AAC clip in an MP4 container, of at most {MaxVoiceClipBytes / 1024} KB",
+                    statusCode: 400);
+            }
+            var clip = new HubEngine.VoiceClip(audio, VoiceClipMs(ctx.Request.Query["ms"].ToString()));
+            var outcome = await engine.PageAsync(device, to, clip, CancellationToken.None);
+            if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
+            return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
+        });
+
+        // A voice clip, for a person its page went to. The token the page carried, in the
+        // X-LFHub-Clip header, is the credential, since the watch's notification service extension
+        // cannot read the device key. The token is never logged.
+        v1.MapGet("/pager/voice/{id}", (string id, HttpContext ctx, HubEngine engine) =>
+        {
+            if (!clipFetches.TryTake(ClientAddress.Of(ctx)) || !allClipFetches.TryTake("clip"))
+                return TooManyRequests(ctx, "too many voice clip requests");
+            if (!Guid.TryParse(id, out var clipId)
+                || !engine.TryGetVoiceClip(clipId, ctx.Request.Headers[VoiceClipTokenHeader].ToString(), out var audio))
+                return Results.Problem("unknown or expired voice clip", statusCode: 404);
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Bytes(audio, VoiceClipContentType);
+        });
     }
+
+    /// Fork: the header that carries a voice clip's token (<c>lfPage.voice.token</c>).
+    internal const string VoiceClipTokenHeader = "X-LFHub-Clip";
+
+    /// Fork: a voice clip as the watch records it: AAC in an MP4 (M4A) container.
+    private const string VoiceClipContentType = "audio/mp4";
+
+    /// <summary>
+    /// Fork: the largest voice clip the hub takes, some 60 s of AAC at 32 kbps. It stays under
+    /// <see cref="MaxBodyBytes"/> (256 KB), the cap on every request body, which a clip must fit within.
+    /// </summary>
+    internal const int MaxVoiceClipBytes = 240 * 1024;
+
+    /// Fork: the longest a voice clip may say it plays, in milliseconds.
+    internal const int MaxVoiceClipMs = 60_000;
+
+    /// <summary>
+    /// Fork: whom a page goes to: "all", in any case, for everyone (null), else a person's id. False
+    /// for anything else.
+    /// </summary>
+    private static bool TryPageTarget(string? text, out Guid? to)
+    {
+        to = null;
+        if (string.Equals(text?.Trim(), "all", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!Guid.TryParse(text, out var id)) return false;
+        to = id;
+        return true;
+    }
+
+    private static IResult BadPageTarget() => Results.Problem("to: \"all\" or the id of a person", statusCode: 400);
+
+    /// <summary>
+    /// Fork: the body of POST /v1/pager/voice, when it is a voice clip: not empty, at most
+    /// <see cref="MaxVoiceClipBytes"/>, and an ISO media file (MP4, M4A), whose first box, the file
+    /// type, has "ftyp" in bytes 4 to 7. Null for anything else.
+    /// </summary>
+    private static async Task<byte[]?> ReadVoiceClipAsync(HttpRequest request, CancellationToken ct)
+    {
+        if (request.ContentLength is > MaxVoiceClipBytes) return null;
+        var buffer = new byte[MaxVoiceClipBytes + 1];
+        var length = 0;
+        while (length < buffer.Length)
+        {
+            var read = await request.Body.ReadAsync(buffer.AsMemory(length), ct);
+            if (read == 0) break;
+            length += read;
+        }
+        if (length > MaxVoiceClipBytes || !IsMp4(buffer.AsSpan(0, length))) return null;
+        return buffer.AsSpan(0, length).ToArray();
+    }
+
+    private static bool IsMp4(ReadOnlySpan<byte> clip) => clip.Length >= 8 && clip[4..8].SequenceEqual("ftyp"u8);
+
+    /// <summary>
+    /// Fork: a voice clip's length from <c>?ms=</c>, clamped to 0 to <see cref="MaxVoiceClipMs"/>;
+    /// 0 when it is missing or not a number.
+    /// </summary>
+    private static int VoiceClipMs(string? text) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var ms) && double.IsFinite(ms)
+            ? (int)Math.Clamp(Math.Round(ms, MidpointRounding.AwayFromZero), 0, MaxVoiceClipMs)
+            : 0;
 }
