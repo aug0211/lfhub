@@ -21,7 +21,7 @@ public sealed partial class ApnsClient
         return SendAsync(cfg, token, topic, payload, "widgets", priority, ct, headers);
     }
 
-    /// Fork: the Pager beep, a two-way radio's roger beep, in the LoopFollow app and in its watch app.
+    /// Fork: the Pager beep, four quick walkie-talkie beeps, in the LoopFollow app and in its watch app.
     internal const string PageSound = "Pager_Beep.wav";
 
     /// Fork: the notification category of a page, in the LoopFollow app and in its watch app.
