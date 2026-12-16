@@ -31,11 +31,12 @@ public sealed partial class ApnsClient
     private static readonly TimeSpan PagePushLifetime = TimeSpan.FromMinutes(30);
 
     /// <summary>
-    /// Fork: a page, time sensitive, with the Pager chirp. `mutable-content` routes it through the
+    /// Fork: a page with the Pager chirp, a critical alert where the device allows those, else time
+    /// sensitive. `mutable-content` routes it through the
     /// watch app's notification service extension, which names the sender as the watch's Pager
     /// does and readies the button that pages them back; `lfPage` carries who paged and when.
     /// </summary>
-    public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, CancellationToken ct)
+    public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct)
     {
         var alert = new JsonObject { ["title"] = $"{page.FromName} paged you" };
         if (page.ToAll) alert["body"] = "Paged everyone";
@@ -44,10 +45,12 @@ public sealed partial class ApnsClient
             ["aps"] = new JsonObject
             {
                 ["alert"] = alert,
-                ["sound"] = PageSound,
+                ["sound"] = critical
+                    ? new JsonObject { ["critical"] = 1, ["name"] = PageSound, ["volume"] = 1.0 }
+                    : PageSound,
                 ["category"] = PageCategory,
                 ["thread-id"] = PageCategory,
-                ["interruption-level"] = "time-sensitive",
+                ["interruption-level"] = critical ? "critical" : "time-sensitive",
                 ["mutable-content"] = 1,
             },
             ["lfPage"] = new JsonObject

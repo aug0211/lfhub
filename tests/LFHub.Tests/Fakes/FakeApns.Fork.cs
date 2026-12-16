@@ -28,14 +28,14 @@ internal sealed partial class FakeApns
     }
 
     /// Fork: the pages, with the device token each went to, in the order they went out.
-    public List<(string Token, PagePush Page)> Pages { get; } = [];
+    public List<(string Token, PagePush Page, bool Critical)> Pages { get; } = [];
 
     /// Fork: answers each page push by its device token; <see cref="Result"/> when unset.
     public Func<string, PushResult>? PageResult { get; set; }
 
-    public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, CancellationToken ct)
+    public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct)
     {
-        Pages.Add((cfg.Token, page));
+        Pages.Add((cfg.Token, page, critical));
         return Task.FromResult(PageResult?.Invoke(cfg.Token) ?? Result);
     }
 }

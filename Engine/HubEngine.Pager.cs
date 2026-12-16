@@ -7,7 +7,8 @@ namespace LFHub.Engine;
 /// Fork: Pager. A family member pages one person or everyone, from the watch app. A person is one
 /// of the patient's phones; the watch a phone names in its client settings is part of that person.
 /// A page rings the person's watch, or the phone when there is no watch to take it or the push to
-/// the watch fails, so one device per person rings, as for alarms.
+/// the watch fails, so one device per person rings, as for alarms. A device that allows critical
+/// alerts gets the page as one, so it sounds through silent mode.
 /// </summary>
 public sealed partial class HubEngine
 {
@@ -70,7 +71,7 @@ public sealed partial class HubEngine
         {
             if (await LinkedWatchAsync(phone) is { Apns: { } watchApns } watch)
             {
-                var toWatch = await _apns.SendPageAsync(watchApns, page, ct);
+                var toWatch = await _apns.SendPageAsync(watchApns, page, watch.CriticalAlerts, ct);
                 await TrackPushAsync(watch.Id, toWatch, PushKind.Device);
                 NoteWatchToken(watch, watchApns, toWatch);
                 if (toWatch.Delivered) return true;
@@ -78,7 +79,7 @@ public sealed partial class HubEngine
                     page.PageId, watch.Id, phone.Id, toWatch.Status);
             }
             if (phone.Apns is not { } apns) return false;
-            var toPhone = await _apns.SendPageAsync(apns, page, ct);
+            var toPhone = await _apns.SendPageAsync(apns, page, phone.CriticalAlerts, ct);
             await TrackPushAsync(phone.Id, toPhone, PushKind.Device);
             if (!toPhone.Delivered)
                 _log.LogWarning("Page {Page} to {Device} failed: {Status}", page.PageId, phone.Id, toPhone.Status);
