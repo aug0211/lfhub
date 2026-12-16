@@ -13,9 +13,10 @@ public partial interface IApnsClient
         CancellationToken ct);
 
     /// <summary>
-    /// Fork: a page from a family member (<see cref="LFHub.Engine.HubEngine.PageAsync"/>) with the
-    /// Pager beep, to the device <paramref name="cfg"/> names: a critical alert, which sounds
-    /// through silent mode, where the device allows those, else time sensitive.
+    /// Fork: a page from a family member (<c>HubEngine.PageAsync</c>) with the Pager beep, to the
+    /// device <paramref name="cfg"/> names: a critical alert, which sounds through silent mode, where
+    /// the device allows those, else time sensitive. A page with a voice clip names the clip, for the
+    /// recipient to fetch.
     /// </summary>
     Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct);
 }
@@ -24,4 +25,26 @@ public partial interface IApnsClient
 /// <param name="FromId">The person who paged: their phone's device id, or the watch's own with no phone naming it.</param>
 /// <param name="FromName">That device's name on the hub.</param>
 /// <param name="ToAll">The page went to everyone, not this person alone.</param>
-public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool ToAll, DateTime At);
+/// <param name="Voice">The voice clip that came with the page; null for a page alone.</param>
+public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool ToAll, DateTime At,
+    PageVoice? Voice = null)
+{
+    /// A page not delivered within this is not delivered late; its voice clip is kept as long.
+    public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
+}
+
+/// <summary>
+/// Fork: the voice clip a page carries, as its push names it (<c>lfPage.voice</c>). The recipient
+/// fetches it at GET /v1/pager/voice/{id} with <see cref="Token"/> in the X-LFHub-Clip header.
+/// </summary>
+/// <param name="Id">The clip's id on the hub.</param>
+/// <param name="Ms">How long the clip plays, in milliseconds, as the sender gave it.</param>
+/// <param name="Token">The clip's bearer capability, base64url; never logged.</param>
+public sealed record PageVoice(Guid Id, int Ms, string Token)
+{
+    /// The clip's length in whole seconds, at least one, for the alert ("Voice message, 7 s").
+    public int Seconds => Math.Max(1, (int)Math.Round(Ms / 1000.0, MidpointRounding.AwayFromZero));
+
+    /// Leaves the token out, so a page or clip that is logged or printed never shows it.
+    public override string ToString() => $"PageVoice {{ Id = {Id}, Ms = {Ms} }}";
+}

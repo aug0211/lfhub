@@ -28,18 +28,40 @@ public sealed partial class ApnsClient
     internal const string PageCategory = "lfhub-page";
 
     /// Fork: a page not delivered within this is not delivered late.
-    private static readonly TimeSpan PagePushLifetime = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan PagePushLifetime = PagePush.Lifetime;
 
     /// <summary>
     /// Fork: a page with the Pager beep, a critical alert where the device allows those, else time
     /// sensitive. `mutable-content` routes it through the
     /// watch app's notification service extension, which names the sender as the watch's Pager
-    /// does and readies the button that pages them back; `lfPage` carries who paged and when.
+    /// does and readies the button that pages them back; `lfPage` carries who paged and when. A page
+    /// with a voice clip says so in its body, and `lfPage.voice` names the clip: its id, its length in
+    /// milliseconds and the token that fetches it.
     /// </summary>
     public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct)
     {
         var alert = new JsonObject { ["title"] = $"{page.FromName} paged you" };
         if (page.ToAll) alert["body"] = "Paged everyone";
+        var lfPage = new JsonObject
+        {
+            ["id"] = page.PageId.ToString().ToUpperInvariant(),
+            ["from"] = page.FromId.ToString().ToUpperInvariant(),
+            ["fromName"] = page.FromName,
+            ["all"] = page.ToAll,
+            ["at"] = new DateTimeOffset(page.At, TimeSpan.Zero).ToUnixTimeSeconds(),
+        };
+        if (page.Voice is { } voice)
+        {
+            alert["body"] = page.ToAll
+                ? $"Voice message to everyone, {voice.Seconds} s"
+                : $"Voice message, {voice.Seconds} s";
+            lfPage["voice"] = new JsonObject
+            {
+                ["id"] = voice.Id.ToString().ToUpperInvariant(),
+                ["ms"] = voice.Ms,
+                ["token"] = voice.Token,
+            };
+        }
         var payload = new JsonObject
         {
             ["aps"] = new JsonObject
@@ -53,14 +75,7 @@ public sealed partial class ApnsClient
                 ["interruption-level"] = critical ? "critical" : "time-sensitive",
                 ["mutable-content"] = 1,
             },
-            ["lfPage"] = new JsonObject
-            {
-                ["id"] = page.PageId.ToString().ToUpperInvariant(),
-                ["from"] = page.FromId.ToString().ToUpperInvariant(),
-                ["fromName"] = page.FromName,
-                ["all"] = page.ToAll,
-                ["at"] = new DateTimeOffset(page.At, TimeSpan.Zero).ToUnixTimeSeconds(),
-            },
+            ["lfPage"] = lfPage,
         };
         var headers = new Dictionary<string, string>
         {
