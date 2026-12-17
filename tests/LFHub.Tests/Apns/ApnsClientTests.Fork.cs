@@ -97,4 +97,84 @@ public sealed partial class ApnsClientTests
         Assert.DoesNotContain(ClipToken, page.ToString(), StringComparison.Ordinal);
         Assert.Contains(ClipId.ToString(), page.ToString(), StringComparison.Ordinal);
     }
+
+    /// Fork: a page with a short message has it in the title, and carries it in lfPage.
+    [Fact]
+    public async Task PagePush_WithAShortMessage_PutsItInTheTitle()
+    {
+        var payload = await PagePayloadAsync(Page(false) with { Text = "take 1 tab" });
+        Assert.Equal("Dad: take 1 tab", payload["aps"]!["alert"]!["title"]!.GetValue<string>());
+        Assert.Null(payload["aps"]!["alert"]!["body"]);
+        Assert.Equal("take 1 tab", payload["lfPage"]!["text"]!.GetValue<string>());
+    }
+
+    /// Fork: a message too long for the title is cut there at a word, and is whole in the body,
+    /// above what a page without one says.
+    [Fact]
+    public async Task PagePush_WithALongMessage_CutsTheTitleAndPutsItInTheBody()
+    {
+        var payload = await PagePayloadAsync(Page(true, 5000) with { Text = "Take 1 tab and check BG" });
+        Assert.Equal("Dad: Take 1…", payload["aps"]!["alert"]!["title"]!.GetValue<string>());
+        Assert.Equal("Take 1 tab and check BG\nVoice message to everyone, 5s",
+            payload["aps"]!["alert"]!["body"]!.GetValue<string>());
+    }
+
+    /// Fork: a page's message, logged or printed, is never shown.
+    [Fact]
+    public void PagePush_PrintsWithoutItsMessage()
+    {
+        var page = Page(false) with { Text = "take 1 tab" };
+        Assert.DoesNotContain("take 1 tab", page.ToString(), StringComparison.Ordinal);
+    }
+}
+
+/// Fork: the title and body of a page's alert (PageAlertText), which LoopFollow's PagerText mirrors.
+public sealed class PageAlertTextTests
+{
+    [Theory]
+    [InlineData("Dad", null, false, null, "Dad paged you", null)]
+    [InlineData("Dad", null, true, null, "Dad paged you", "Paged everyone")]
+    [InlineData("Dad", null, false, 7, "Dad paged you", "Voice message, 7s")]
+    [InlineData("Dad", "take 1 tab", false, null, "Dad: take 1 tab", null)]
+    [InlineData("Dad", "take 1 tab", true, null, "Dad: take 1 tab", "Paged everyone")]
+    [InlineData("Dad", "Call me", false, 3, "Dad: Call me", "Voice message, 3s")]
+    [InlineData("Dad", "Check your BG", false, null, "Dad: Check…", "Check your BG")]
+    [InlineData("Linc", "On my way home", false, null, "Linc: On my…", "On my way home")]
+    [InlineData("Dad", "Supercalifragilistic", false, null, "Dad: Supercali…", "Supercalifragilistic")]
+    [InlineData("Mom", "Eat 15 g now", true, null, "Mom: Eat 15 g…", "Eat 15 g now\nPaged everyone")]
+    public void Build_SplitsAsLoopFollowShowsIt(string name, string? text, bool toAll, int? voice,
+        string title, string? body)
+    {
+        var alert = PageAlertText.Build(name, text, toAll, voice);
+        Assert.Equal(title, alert.Title);
+        Assert.Equal(body, alert.Body);
+        Assert.True(new System.Globalization.StringInfo(alert.Title).LengthInTextElements <= PageAlertText.TitleLimit
+            || text is null);
+    }
+
+    /// An emoji is one character, as the watch counts it: 15 here, though 16 in UTF-16.
+    [Fact]
+    public void Build_CountsAnEmojiAsOne()
+    {
+        var alert = PageAlertText.Build("Dad", "OK 👍 thx!!", false, null);
+        Assert.Equal("Dad: OK 👍 thx!!", alert.Title);
+        Assert.Null(alert.Body);
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("   ", null)]
+    [InlineData("  take   1\ntab ", "take 1 tab")]
+    public void TryClean_KeepsTheWordsWithSingleSpaces(string? raw, string? text)
+    {
+        Assert.True(PageAlertText.TryClean(raw, out var cleaned));
+        Assert.Equal(text, cleaned);
+    }
+
+    [Fact]
+    public void TryClean_RefusesMoreThan100Characters()
+    {
+        Assert.True(PageAlertText.TryClean(new string('a', 100), out _));
+        Assert.False(PageAlertText.TryClean(new string('a', 101), out _));
+    }
 }

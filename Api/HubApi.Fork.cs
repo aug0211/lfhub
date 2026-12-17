@@ -7,8 +7,11 @@ namespace LFHub.Api;
 /// <summary>Fork: PUT /v1/device/name: the name a device gives itself.</summary>
 public sealed record DeviceNameRequest(string? Name);
 
-/// <summary>Fork: POST /v1/pager/page: "all", or the id of the person to page.</summary>
-public sealed record PageRequest(string? To);
+/// <summary>
+/// Fork: POST /v1/pager/page: "all", or the id of the person to page, and a short message to go with
+/// the page, if any (<see cref="LFHub.Apns.PageAlertText"/>).
+/// </summary>
+public sealed record PageRequest(string? To, string? Text = null);
 
 /// <summary>Fork: how a page went: the people it reached of those it went to.</summary>
 public sealed record PageResponse(int Reached, int People, DateTime At);
@@ -137,18 +140,21 @@ public static partial class HubApi
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             if (!pages.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages");
             if (!TryPageTarget(req.To, out var to)) return BadPageTarget();
-            var outcome = await engine.PageAsync(device, to, CancellationToken.None);
+            if (!LFHub.Apns.PageAlertText.TryClean(req.Text, out var text)) return BadPageText();
+            var outcome = await engine.PageAsync(device, to, null, text, CancellationToken.None);
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
             return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
         });
 
         // A page with a voice clip, in one request: ?to= as for /pager/page, ?ms= the clip's length,
-        // and the clip itself as the body.
+        // ?text= a message, if any, and the clip itself as the body.
         v1.MapPost("/pager/voice", async (HttpContext ctx, HubStore store, HubEngine engine) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             if (!pages.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages");
             if (!TryPageTarget(ctx.Request.Query["to"].ToString(), out var to)) return BadPageTarget();
+            if (!LFHub.Apns.PageAlertText.TryClean(ctx.Request.Query["text"].ToString(), out var text))
+                return BadPageText();
             if (await ReadVoiceClipAsync(ctx.Request, ctx.RequestAborted) is not { } audio)
             {
                 return Results.Problem(
@@ -156,7 +162,7 @@ public static partial class HubApi
                     statusCode: 400);
             }
             var clip = new HubEngine.VoiceClip(audio, VoiceClipMs(ctx.Request.Query["ms"].ToString()));
-            var outcome = await engine.PageAsync(device, to, clip, CancellationToken.None);
+            var outcome = await engine.PageAsync(device, to, clip, text, CancellationToken.None);
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
             return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
         });
@@ -205,6 +211,9 @@ public static partial class HubApi
     }
 
     private static IResult BadPageTarget() => Results.Problem("to: \"all\" or the id of a person", statusCode: 400);
+
+    private static IResult BadPageText() =>
+        Results.Problem($"text: at most {LFHub.Apns.PageAlertText.MaxLength} characters", statusCode: 400);
 
     /// <summary>
     /// Fork: the body of POST /v1/pager/voice, when it is a voice clip: not empty, at most

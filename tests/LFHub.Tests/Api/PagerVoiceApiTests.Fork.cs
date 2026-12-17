@@ -231,4 +231,54 @@ public sealed class PagerVoiceApiTests(PostgresFixture db) : IClassFixture<Postg
         }
         Assert.Equal(HttpStatusCode.TooManyRequests, (await VoiceAsync(senderKey, $"to={personId}", Clip())).StatusCode);
     }
+
+    private async Task<HttpResponseMessage> PageAsync(string key, object body)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/pager/page");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        request.Content = JsonContent.Create(body);
+        return await _client.SendAsync(request, Ct);
+    }
+
+    /// Fork: a page's message arrives with its words single-spaced.
+    [Fact]
+    public async Task Page_CarriesItsMessage()
+    {
+        var (senderKey, personId) = await FamilyAsync();
+        var response = await PageAsync(senderKey, new { to = personId, text = "  take   1\ntab " });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("take 1 tab", Assert.Single(_apns.Pages).Page.Text);
+    }
+
+    /// Fork: a page without a message is as before.
+    [Fact]
+    public async Task Page_WithoutAMessage_CarriesNone()
+    {
+        var (senderKey, personId) = await FamilyAsync();
+        var response = await PageAsync(senderKey, new { to = personId });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Null(Assert.Single(_apns.Pages).Page.Text);
+    }
+
+    /// Fork: a message longer than 100 characters is refused, and nothing is sent.
+    [Fact]
+    public async Task Page_RefusesAMessageLongerThan100Characters()
+    {
+        var (senderKey, personId) = await FamilyAsync();
+        var response = await PageAsync(senderKey, new { to = personId, text = new string('a', 101) });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_apns.Pages);
+    }
+
+    /// Fork: a voice page takes its message from ?text=.
+    [Fact]
+    public async Task VoicePage_CarriesItsMessage()
+    {
+        var (senderKey, personId) = await FamilyAsync();
+        var response = await VoiceAsync(senderKey, $"to={personId}&ms=2000&text={Uri.EscapeDataString("call me")}", Clip());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = Assert.Single(_apns.Pages).Page;
+        Assert.Equal("call me", page.Text);
+        Assert.NotNull(page.Voice);
+    }
 }

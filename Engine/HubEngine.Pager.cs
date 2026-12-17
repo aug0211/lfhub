@@ -61,14 +61,22 @@ public sealed partial class HubEngine
     /// of the device that asked (<see cref="PersonOf"/>), named as their phone is on the hub.
     /// </summary>
     public Task<PageOutcome> PageAsync(Device sender, Guid? to, CancellationToken ct) =>
-        PageAsync(sender, to, null, ct);
+        PageAsync(sender, to, null, null, ct);
 
     /// <summary>
     /// Pages <paramref name="to"/>, or with null, everyone but the sender, as the overload without a
     /// clip does. With <paramref name="voice"/>, the hub keeps the clip and the page names it, with
     /// the token that fetches it, once the person paged is known.
     /// </summary>
-    public async Task<PageOutcome> PageAsync(Device sender, Guid? to, VoiceClip? voice, CancellationToken ct)
+    public Task<PageOutcome> PageAsync(Device sender, Guid? to, VoiceClip? voice, CancellationToken ct) =>
+        PageAsync(sender, to, voice, null, ct);
+
+    /// <summary>
+    /// Pages <paramref name="to"/>, or with null, everyone but the sender, with a voice clip and a short
+    /// message (<paramref name="text"/>, already cleaned) when they are given. The message is never logged.
+    /// </summary>
+    public async Task<PageOutcome> PageAsync(Device sender, Guid? to, VoiceClip? voice, string? text,
+        CancellationToken ct)
     {
         var devices = await _store.DevicesForPatientAsync(sender.PatientId);
         var phones = Phones(devices);
@@ -89,7 +97,7 @@ public sealed partial class HubEngine
         }
 
         var held = voice is null ? null : HoldVoiceClip(voice, at);
-        var page = new PagePush(Guid.NewGuid(), fromDevice.Id, fromDevice.Name, to is null, at, held);
+        var page = new PagePush(Guid.NewGuid(), fromDevice.Id, fromDevice.Name, to is null, at, held, text);
         var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p, page, ct)));
         var reached = results.Count(r => r);
         if (held is null)
@@ -98,6 +106,8 @@ public sealed partial class HubEngine
         else
             _log.LogInformation("Page {Page} from {Device} to {Target}: {Reached} of {Count} reached, with voice, {Seconds} s",
                 page.PageId, sender.Id, to is null ? "everyone" : "one person", reached, targets.Count, held.Seconds);
+        if (text is not null)
+            _log.LogInformation("Page {Page} carried a message", page.PageId);
         return new PageOutcome(true, reached, targets.Count, at);
     }
 
