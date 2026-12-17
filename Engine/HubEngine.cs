@@ -571,8 +571,7 @@ public sealed partial class HubEngine : BackgroundService
 
         if (state.BuildSnapshot(settings, now) is not { } snapshot) return;
 
-        if (la.RenewBy is { } renewBy && now >= renewBy &&
-            (!_lastRenewalAttempt.TryGetValue(device.Id, out var lastTry) || now - lastTry >= RenewalRetry))
+        if (la.RenewBy is { } renewBy && now >= renewBy && RenewalStartDue(device, now)) // Fork: RenewalStartDue
         {
             _lastRenewalAttempt[device.Id] = now;
             await RenewLiveActivityAsync(device, snapshot, ct);
@@ -644,7 +643,10 @@ public sealed partial class HubEngine : BackgroundService
         await _store.RecordLiveActivityRenewalAsync(device.Id, result.Delivered, $"start {result.Status}",
             result.TokenInvalid);
         if (result.Delivered)
+        {
+            NoteRenewalStart(device); // Fork
             _log.LogInformation("Live Activity renewed on {Device} via push-to-start", device.Id);
+        }
         else
             _log.LogWarning("Live Activity renewal for {Device} failed: {Status}", device.Id, result.Status);
     }

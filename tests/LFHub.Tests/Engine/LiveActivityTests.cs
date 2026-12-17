@@ -118,7 +118,7 @@ public class LiveActivityTests
         Assert.DoesNotContain(h.Apns.LiveActivities.Skip(1), p => p.Token == "start-token");
     }
 
-    [Fact]
+    [Fact(Skip = "Fork: the hub waits for the app after an accepted start; LiveActivityRenewalTests.Fork.cs")]
     public async Task StartedRenewal_IsRetriedEveryHalfHourUntilTheAppReportsTheNewActivity()
     {
         var (h, device) = await ActivityAsync(r => r.LaRenewBy = EngineHarness.Start.AddMinutes(-1));
