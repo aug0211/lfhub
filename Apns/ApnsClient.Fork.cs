@@ -36,12 +36,15 @@ public sealed partial class ApnsClient
     /// watch app's notification service extension, which names the sender as the watch's Pager
     /// does and readies the button that pages them back; `lfPage` carries who paged and when. A page
     /// with a voice clip says so in its body, and `lfPage.voice` names the clip: its id, its length in
-    /// milliseconds and the token that fetches it.
+    /// milliseconds and the token that fetches it. A page with a message puts it in the title
+    /// ("Dad: take 1 tab"), and in the body as well when it is too long for the title
+    /// (<see cref="PageAlertText"/>); `lfPage.text` carries it, for the watch to name the sender its way.
     /// </summary>
     public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct)
     {
-        var alert = new JsonObject { ["title"] = $"{page.FromName} paged you" };
-        if (page.ToAll) alert["body"] = "Paged everyone";
+        var (title, body) = PageAlertText.Build(page.FromName, page.Text, page.ToAll, page.Voice?.Seconds);
+        var alert = new JsonObject { ["title"] = title };
+        if (body is not null) alert["body"] = body;
         var lfPage = new JsonObject
         {
             ["id"] = page.PageId.ToString().ToUpperInvariant(),
@@ -50,11 +53,9 @@ public sealed partial class ApnsClient
             ["all"] = page.ToAll,
             ["at"] = new DateTimeOffset(page.At, TimeSpan.Zero).ToUnixTimeSeconds(),
         };
+        if (page.Text is { } text) lfPage["text"] = text;
         if (page.Voice is { } voice)
         {
-            alert["body"] = page.ToAll
-                ? $"Voice message to everyone, {voice.Seconds}s"
-                : $"Voice message, {voice.Seconds}s";
             lfPage["voice"] = new JsonObject
             {
                 ["id"] = voice.Id.ToString().ToUpperInvariant(),
@@ -83,5 +84,69 @@ public sealed partial class ApnsClient
                 .ToString(CultureInfo.InvariantCulture),
         };
         return SendAsync(cfg, cfg.Token, cfg.BundleId, payload, "alert", "10", ct, headers);
+    }
+}
+
+/// <summary>
+/// Fork: the alert of a page, as LoopFollow builds it too (PagerText in its Shared/Pager.swift), so the
+/// watch, which names the sender its own way, splits a message the same way. A page alone reads
+/// "Dad paged you". With a message, the title is "Dad: take 1 tab" when that fits
+/// <see cref="TitleLimit"/> characters, about a line on a 42 mm watch; when it does not, the title is
+/// cut after the last whole word that fits, with "…", and the whole message is the first line of the
+/// body. The body ends with "Paged everyone" or the voice clip's length, as a page without a message.
+/// </summary>
+public static class PageAlertText
+{
+    /// The most characters, the sender's name, ": " and "…" included, of a title that shows whole.
+    public const int TitleLimit = 15;
+
+    /// The longest message a page carries.
+    public const int MaxLength = 100;
+
+    public static (string Title, string? Body) Build(string name, string? text, bool toAll, int? voiceSeconds)
+    {
+        string? info = voiceSeconds is { } seconds
+            ? (toAll ? $"Voice message to everyone, {seconds}s" : $"Voice message, {seconds}s")
+            : toAll ? "Paged everyone" : null;
+        if (string.IsNullOrEmpty(text)) return ($"{name} paged you", info);
+
+        var title = $"{name}: {text}";
+        var characters = Characters(title);
+        if (characters.Count <= TitleLimit) return (title, info);
+
+        // The longest whole-word start of the message that leaves room for "…"; the room itself when
+        // the first word is longer.
+        var room = TitleLimit - 1;
+        var nameEnd = Characters(name).Count + 2;
+        var cut = room;
+        for (var i = room; i > nameEnd; i--)
+        {
+            if (characters[i] != " ") continue;
+            cut = i;
+            break;
+        }
+        var shown = string.Concat(characters.Take(cut)).TrimEnd() + "…";
+        return (shown, info is null ? text : $"{text}\n{info}");
+    }
+
+    /// The characters a person sees: an emoji or an accented letter is one.
+    private static List<string> Characters(string text)
+    {
+        var characters = new List<string>();
+        var elements = StringInfo.GetTextElementEnumerator(text);
+        while (elements.MoveNext()) characters.Add(elements.GetTextElement());
+        return characters;
+    }
+
+    /// The message a page carries: its words with single spaces, line breaks included; null for none.
+    /// False when it is longer than <see cref="MaxLength"/>.
+    public static bool TryClean(string? raw, out string? text)
+    {
+        text = null;
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        var cleaned = string.Join(' ', raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (Characters(cleaned).Count > MaxLength) return false;
+        text = cleaned;
+        return true;
     }
 }

@@ -26,11 +26,17 @@ public partial interface IApnsClient
 /// <param name="FromName">That device's name on the hub.</param>
 /// <param name="ToAll">The page went to everyone, not this person alone.</param>
 /// <param name="Voice">The voice clip that came with the page; null for a page alone.</param>
+/// <param name="Text">The short message that came with the page (<see cref="PageAlertText"/>); null for none.</param>
 public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool ToAll, DateTime At,
-    PageVoice? Voice = null)
+    PageVoice? Voice = null, string? Text = null)
 {
     /// A page not delivered within this is not delivered late.
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
+
+    /// Leaves the message out, so a page that is logged or printed never shows what it said.
+    public override string ToString() =>
+        $"PagePush {{ PageId = {PageId}, FromId = {FromId}, ToAll = {ToAll}, At = {At:O}, Voice = {Voice}, " +
+        $"Text = {(Text is null ? "none" : "given")} }}";
 }
 
 /// <summary>
