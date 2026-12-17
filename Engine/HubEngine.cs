@@ -643,12 +643,10 @@ public sealed partial class HubEngine : BackgroundService
         await _store.RecordLiveActivityRenewalAsync(device.Id, result.Delivered, $"start {result.Status}",
             result.TokenInvalid);
         if (result.Delivered)
-        {
-            NoteRenewalStart(device); // Fork
             _log.LogInformation("Live Activity renewed on {Device} via push-to-start", device.Id);
-        }
         else
             _log.LogWarning("Live Activity renewal for {Device} failed: {Status}", device.Id, result.Status);
+        NoteRenewalResult(device, result); // Fork
     }
 
     private static JsonObject ContentState(JsonObject snapshot, DateTime now) => new()
