@@ -390,16 +390,14 @@ public sealed partial class PatientState : IDisposable
         var bg = new Bg(data, now);
         KeepBundlePart("entries", new JsonArray(data.Select(r => (JsonNode)new JsonObject
         {
-            [r.IsManual ? "mbg" : "sgv"] = r.Sgv, // Fork: a finger stick stays one
+            ["sgv"] = r.Sgv,
             ["date"] = (long)(r.Date * 1000),
             ["direction"] = r.Direction,
-            ["type"] = r.IsManual ? "mbg" : "sgv", // Fork
+            ["type"] = "sgv",
         }).ToArray()));
         lock (_lock)
         {
             _bg = bg;
-            EvaluateSmoothing(); // Fork: what Trio's algorithm sees while it smooths
-            ApplySmoothing(bg); // Fork
             if (bg.Window(days).Count >= 2) _bgShown = bg;
 
             var secondsAgo = Swift.Unix(now) - data[0].Date;
@@ -475,7 +473,6 @@ public sealed partial class PatientState : IDisposable
                     break;
             }
         }
-        await NoteLoopsAsync(response, ct); // Fork: Trio's smoothing, from its loops
     }
 
     /// Treatments.swift WebLoadNSTreatments, then the insert-time lookups
@@ -771,7 +768,7 @@ public sealed partial class PatientState : IDisposable
             all[0].TimeZone);
     }
 
-    internal sealed record Reading(int Sgv, double Date, string? Direction, bool IsManual = false); // Fork: IsManual, a finger stick
+    internal sealed record Reading(int Sgv, double Date, string? Direction);
 
     /// <summary>
     /// One entries.json response as ShareGlucoseData decodes it, dates in seconds rounded
@@ -786,12 +783,10 @@ public sealed partial class PatientState : IDisposable
         {
             if (x is not JsonObject o) return null;
             double? value = null;
-            var manual = false; // Fork
             foreach (var key in (ReadOnlySpan<string>)["sgv", "mbg", "glucose"])
                 if (o[key] is JsonValue v && v.GetValueKind() == JsonValueKind.Number)
                 {
                     value = v.GetValue<double>();
-                    manual = key == "mbg"; // Fork: a finger stick, which Trio never smooths
                     break;
                 }
             if (value is not { } sgv) return null;
@@ -803,7 +798,7 @@ public sealed partial class PatientState : IDisposable
                 direction = d;
             }
             var seconds = Math.Round(dv.GetValue<double>() / 1000, MidpointRounding.ToEven);
-            readings.Add(new Reading(Swift.RoundToInt(sgv), seconds, direction, manual));
+            readings.Add(new Reading(Swift.RoundToInt(sgv), seconds, direction));
         }
         return readings;
     }
@@ -856,7 +851,7 @@ public sealed partial class PatientState : IDisposable
     }
 
     /// <summary>The readings ProcessDexBGData was given, newest first.</summary>
-    private sealed partial record Bg(List<Reading> Readings, DateTime ProcessedAt)
+    private sealed record Bg(List<Reading> Readings, DateTime ProcessedAt)
     {
         /// ProcessDexBGData's bgData: oldest first, within downloadDays of the fetch, at most 600.
         public List<Reading> Window(int downloadDays)
@@ -864,7 +859,7 @@ public sealed partial class PatientState : IDisposable
             var from = Swift.Unix(ProcessedAt) - downloadDays * 24 * 3600.0;
             var list = new List<Reading>();
             for (var i = Readings.Count - 1; i >= 0; i--)
-                if (Readings[i].Date >= from && Readings[i].Sgv <= 600) list.Add(Shown(Readings[i])); // Fork: as Trio sees it
+                if (Readings[i].Date >= from && Readings[i].Sgv <= 600) list.Add(Readings[i]);
             return list;
         }
     }
