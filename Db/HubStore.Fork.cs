@@ -187,7 +187,8 @@ public sealed partial class HubStore
             "UPDATE lfhub.devices d SET apns_key_id = a.apns_key_id, apns_key_sealed = a.apns_key_sealed " +
             "FROM lfhub.devices a WHERE a.id = @id AND NOT a.apns_key_shared AND a.apns_key_sealed IS NOT NULL " +
             "AND d.patient_id = a.patient_id AND d.id <> a.id AND d.apns_key_shared " +
-            "AND d.apns_team_id = a.apns_team_id AND starts_with(d.apns_bundle_id, a.apns_bundle_id || '.')");
+            "AND d.apns_team_id = a.apns_team_id AND (starts_with(d.apns_bundle_id, a.apns_bundle_id || '.') " +
+            "OR d.apns_bundle_id = 'maccatalyst.' || a.apns_bundle_id)");
         cmd.Parameters.AddWithValue("id", deviceId);
         await cmd.ExecuteNonQueryAsync();
     }
@@ -206,7 +207,8 @@ public sealed partial class HubStore
             "apns_key_id = a.apns_key_id, apns_key_sealed = a.apns_key_sealed, apns_key_shared = true, " +
             "last_badge = NULL, last_push_status = NULL, push_token_gone = false " +
             "FROM (SELECT apns_key_id, apns_key_sealed FROM lfhub.devices WHERE NOT apns_key_shared " +
-            "AND apns_key_sealed IS NOT NULL AND apns_team_id = @tm AND starts_with(@b, apns_bundle_id || '.') " +
+            "AND apns_key_sealed IS NOT NULL AND apns_team_id = @tm " +
+            "AND (starts_with(@b, apns_bundle_id || '.') OR @b = 'maccatalyst.' || apns_bundle_id) " +
             "AND id <> @id AND patient_id = (SELECT patient_id FROM lfhub.devices WHERE id = @id) " +
             "ORDER BY role = 'admin' DESC, last_seen_at DESC NULLS LAST LIMIT 1) a WHERE d.id = @id");
         cmd.Parameters.AddWithValue("t", token);

@@ -37,6 +37,13 @@ public sealed record PageCancelResponse(bool Canceled, bool Already, long? Cance
 public sealed record PagerMessageEntry(Guid Id, Guid From, string FromName, Guid? To, Guid? About, bool Reply,
     string? Text, int? VoiceSeconds, long At, Guid? DoneBy, string? DoneByName, long? DoneAt, long? CanceledAt);
 
+/// <summary>Fork: a Mac of the patient's, in GET /v1/devices/macs: the person who claimed it, if anyone.</summary>
+/// <param name="ClaimedBy">The phone of the person who claimed it; null while no one has.</param>
+/// <param name="ClaimedByName">Their name on Pager ("Dad").</param>
+public sealed record MacEntry(Guid Id, Guid? ClaimedBy, string? ClaimedByName);
+
+public sealed record MacListResponse(IEnumerable<MacEntry> Macs);
+
 /// <summary>Fork: GET /v1/pager/messages: the person who asked, and their pages and replies of the last day.</summary>
 public sealed record PagerMessagesResponse(Guid? Me, IEnumerable<PagerMessageEntry> Messages);
 
@@ -71,7 +78,8 @@ public static partial class HubApi
     /// <summary>
     /// Fork: PUT /v1/device/apns without a key: another device's key for the same team and app
     /// (<see cref="HubStore.SetSharedApnsAsync"/>), or for an app inside another, such as the watch app,
-    /// the key of the app it is in (<see cref="HubStore.SetSharedAppApnsAsync"/>).
+    /// the key of the app it is in (<see cref="HubStore.SetSharedAppApnsAsync"/>), or for the app on a
+    /// Mac under its own bundle id ("maccatalyst." and the iPhone app's), the iPhone app's.
     /// </summary>
     private static async Task<bool> SharedApnsAsync(HubStore store, Guid deviceId, ApnsRequest req) =>
         await store.SetSharedApnsAsync(deviceId, req.Token.Trim(), req.Environment, req.BundleId.Trim(),
@@ -149,6 +157,8 @@ public static partial class HubApi
     /// </summary>
     private static void MapPager(RouteGroupBuilder v1, TimeProvider time)
     {
+        MapMacs(v1);
+
         // A page takes a 3 second hold on the watch: a few a minute per device is plenty. Pages with
         // and without a voice clip count together.
         var pages = new SlidingWindowLimiter<Guid>(6, TimeSpan.FromMinutes(1), time);
@@ -177,6 +187,7 @@ public static partial class HubApi
             if (req.About is not null && to is null)
                 return Results.Problem("to: a reply goes to one person", statusCode: 400);
             var outcome = await engine.PageAsync(device, to, null, text, req.About, CancellationToken.None);
+            if (outcome.Unclaimed) return UnclaimedMac();
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
             return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
         });
@@ -198,6 +209,7 @@ public static partial class HubApi
             }
             var clip = new HubEngine.VoiceClip(audio, VoiceClipMs(ctx.Request.Query["ms"].ToString()));
             var outcome = await engine.PageAsync(device, to, clip, text, CancellationToken.None);
+            if (outcome.Unclaimed) return UnclaimedMac();
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
             return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
         });
@@ -297,6 +309,65 @@ public static partial class HubApi
     /// Fork: a time as Unix seconds; null for none.
     private static long? UnixSeconds(DateTime? at) =>
         at is { } time ? new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)).ToUnixTimeSeconds() : null;
+
+    private static IResult UnclaimedMac() =>
+        Results.Problem("claim this Mac from your iPhone first, under Settings → LF Hub → Devices", statusCode: 403);
+
+    /// <summary>
+    /// Fork: the patient's Macs and who claimed each (GET /v1/devices/macs), for any device; a phone
+    /// claims a Mac for its person (POST /v1/devices/{id}/claim), and the claimer, an admin, or the Mac
+    /// itself releases it (DELETE). See <c>HubEngine.MacClaims</c>.
+    /// </summary>
+    private static void MapMacs(RouteGroupBuilder v1)
+    {
+        v1.MapGet("/devices/macs", async (HttpContext ctx, HubStore store) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var devices = await store.DevicesForPatientAsync(device.PatientId);
+            return Results.Ok(new MacListResponse(HubEngine.MacClaims(devices)
+                .Select(m => new MacEntry(m.Id, m.ClaimedBy, m.ClaimedByName)).ToList()));
+        });
+
+        v1.MapPost("/devices/{deviceId:guid}/claim", async (Guid deviceId, HttpContext ctx, HubStore store,
+            ILogger<HubEngine> log) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var devices = await store.DevicesForPatientAsync(device.PatientId);
+            var (check, mac) = HubEngine.CheckMacClaim(device, deviceId, devices, release: false);
+            if (ClaimProblem(check, mac) is { } problem) return problem;
+            await store.MergeSettingsAsync(deviceId,
+                new System.Text.Json.Nodes.JsonObject { [HubEngine.ClaimedByKey] = device.Id.ToString() });
+            log.LogInformation("Mac {Mac} claimed by {Device}", deviceId, device.Id);
+            var claimed = HubEngine.MacClaims(await store.DevicesForPatientAsync(device.PatientId))
+                .First(m => m.Id == deviceId);
+            return Results.Ok(new MacEntry(claimed.Id, claimed.ClaimedBy, claimed.ClaimedByName));
+        });
+
+        v1.MapDelete("/devices/{deviceId:guid}/claim", async (Guid deviceId, HttpContext ctx, HubStore store,
+            ILogger<HubEngine> log) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var devices = await store.DevicesForPatientAsync(device.PatientId);
+            var (check, mac) = HubEngine.CheckMacClaim(device, deviceId, devices, release: true);
+            if (ClaimProblem(check, mac) is { } problem) return problem;
+            await store.MergeSettingsAsync(deviceId,
+                new System.Text.Json.Nodes.JsonObject { [HubEngine.ClaimedByKey] = null });
+            log.LogInformation("Mac {Mac} released by {Device}", deviceId, device.Id);
+            return Results.NoContent();
+        });
+    }
+
+    /// Fork: why a claim, or its release, is refused; null when it is allowed.
+    private static IResult? ClaimProblem(HubEngine.ClaimCheck check, HubEngine.MacClaim? mac) => check switch
+    {
+        HubEngine.ClaimCheck.Allowed => null,
+        HubEngine.ClaimCheck.Unknown => Results.Problem("unknown device", statusCode: 404),
+        HubEngine.ClaimCheck.NotAMac => Results.Problem("only a Mac is claimed", statusCode: 400),
+        HubEngine.ClaimCheck.NotAPerson => Results.Problem("claim a Mac from an iPhone", statusCode: 403),
+        HubEngine.ClaimCheck.ClaimedByAnother => Results.Problem(
+            $"{mac?.ClaimedByName ?? "someone"} claimed this Mac; they or an admin release it first", statusCode: 409),
+        _ => Results.Problem("only the person who claimed this Mac, or an admin, releases it", statusCode: 403),
+    };
 
     private static IResult BadPageTarget() => Results.Problem("to: \"all\" or the id of a person", statusCode: 400);
 
