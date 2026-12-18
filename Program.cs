@@ -30,6 +30,10 @@ var alertPerReading = string.Equals(builder.Configuration["LFHUB_ALERT_PER_READI
 // Fork: with Dexcom Share and Nightscout, the newer of their readings is used.
 var newestReading = string.Equals(builder.Configuration["LFHUB_NEWEST_READING"], "true",
     StringComparison.OrdinalIgnoreCase);
+// Fork: while a reading is due, the hub asks Nightscout for it instead of waiting for the socket;
+// "false" turns this off.
+var probeReadings = !string.Equals(builder.Configuration["LFHUB_PROBE_READINGS"], "false",
+    StringComparison.OrdinalIgnoreCase);
 
 builder.Services.AddResponseCompression(o =>
 {
@@ -49,6 +53,7 @@ builder.Services.AddSingleton(sp => new HubEngine(sp.GetRequiredService<IHubStor
     AllowPrivateSources = allowPrivateSources,
     AlertPerReading = alertPerReading,
     NewestReading = newestReading,
+    ProbeReadings = probeReadings,
 });
 builder.Services.AddHostedService(sp => sp.GetRequiredService<HubEngine>());
 
