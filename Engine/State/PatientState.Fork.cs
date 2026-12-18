@@ -83,7 +83,12 @@ public sealed partial class PatientState
         var newest = Swift.FromUnix(nsData.Max(r => r.Date));
         lock (_lock)
         {
-            if (_nightscoutNewest is not { } known || newest > known) _nightscoutNewest = newest;
+            if (_nightscoutNewest is not { } known || newest > known)
+            {
+                _nightscoutNewest = newest;
+                // When the hub had it, from which the next one is looked for (PatientState.Probe.Fork.cs).
+                _nightscoutNewestSeenAt = UtcNow();
+            }
         }
     }
 }
