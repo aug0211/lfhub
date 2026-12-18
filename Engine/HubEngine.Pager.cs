@@ -143,8 +143,8 @@ public sealed partial class HubEngine
 
     /// <summary>
     /// Pages as the overload without <paramref name="about"/> does; with it, the page is a reply to that
-    /// page, which goes to one person (<paramref name="to"/>) and is never done. A reply to a page the hub
-    /// no longer has still goes, on its own.
+    /// page, which goes to one person (<paramref name="to"/>), or to everyone for a page to everyone (a
+    /// nudge on it), and is never done. A reply to a page the hub no longer has still goes, on its own.
     /// </summary>
     public async Task<PageOutcome> PageAsync(Device sender, Guid? to, VoiceClip? voice, string? text,
         Guid? about, CancellationToken ct)

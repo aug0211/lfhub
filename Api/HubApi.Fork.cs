@@ -213,8 +213,10 @@ public static partial class HubApi
             if (!pages.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages");
             if (!TryPageTarget(req.To, out var to)) return BadPageTarget();
             if (!LFHub.Apns.PageAlertText.TryClean(req.Text, out var text)) return BadPageText();
-            if (req.About is not null && to is null)
-                return Results.Problem("to: a reply goes to one person", statusCode: 400);
+            // A reply goes to one person; to everyone only when it answers a page to everyone, as a
+            // nudge on it does, so a page between two people stays between them.
+            if (req.About is { } about && to is null && !await AnswersEveryoneAsync(store, device.PatientId, about))
+                return Results.Problem("to: a reply goes to one person, but for a page to everyone", statusCode: 400);
             var outcome = await engine.PageAsync(device, to, null, text, req.About, CancellationToken.None);
             if (outcome.Unclaimed) return UnclaimedMac();
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
@@ -466,6 +468,17 @@ public static partial class HubApi
     private static UserEntry UserEntryOf(HubEngine.User user) =>
         new(user.Id, user.Name, user.Me, user.Devices.Select(UserDeviceEntryOf).ToList(), UnixSeconds(user.PhotoAt),
             user.SenderName);
+
+    /// Fork: the page or reply <paramref name="about"/> belongs to a page to everyone: it is one, or it
+    /// answers one.
+    private static async Task<bool> AnswersEveryoneAsync(HubStore store, Guid patientId, Guid about)
+    {
+        if (await store.PagerMessageAsync(patientId, about) is not { } answered) return false;
+        var page = answered.Reply && answered.About is { } root
+            ? await store.PagerMessageAsync(patientId, root)
+            : answered;
+        return page is { Reply: false, To: null };
+    }
 
     /// Why a user's photo may not be set or removed by the caller; null when it may.
     private static IResult? PhotoProblem(HubEngine.RenameCheck check) => check switch
