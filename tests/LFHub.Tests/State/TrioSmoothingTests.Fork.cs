@@ -7,91 +7,126 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace LFHub.Tests.State;
 
 /// <summary>
-/// Fork: Trio's smoothed BG as Trio uploads it with each loop, as LoopFollow's TrioSmoothing.swift
-/// pairs it with the readings, and the hub following a Trio device's smoothing.
+/// Fork: Trio's glucose smoothing as LoopFollow's TrioSmoothing.swift ports it, and the hub following
+/// a Trio device's smoothing from its loops.
 /// </summary>
 public class TrioSmoothingTests
 {
+    /// Thirty real readings; the 4:20 PM one (raw 287) is the one Trio's loop ran on as 289.
+    private static readonly int[] RealValues =
+    [
+        271, 248, 235, 229, 225, 238, 240, 238, 228, 222, 226, 223, 239, 264, 288,
+        303, 316, 301, 284, 285, 283, 290, 295, 292, 286, 294, 290, 290, 287, 257,
+    ];
+
+    private static readonly double[] RealTimes =
+    [
+        0, 300, 600, 901, 1200, 1500, 1800, 2101, 2401, 2700, 3000, 3301, 3601, 3901, 4200,
+        4501, 4800, 5100, 5400, 5700, 6000, 6301, 6601, 6900, 7201, 7500, 7800, 8101, 8401, 8701,
+    ];
+
+    private static readonly int[] RealSmoothed =
+    [
+        271, 253, 236, 226, 221, 227, 235, 240, 238, 231, 226, 222, 227, 245, 270,
+        295, 316, 318, 306, 291, 280, 278, 284, 289, 291, 294, 294, 292, 289, 273,
+    ];
+
     private const double Base = 1_800_000_000;
 
-    /// Real readings, and the BG Trio uploaded with its loop on each; its smoothing went on after the first.
-    private static readonly int[] Raw = [290, 287, 257, 239, 216];
-    private static readonly int[] Trio = [290, 289, 274, 257, 235];
-
-    private static List<TrioSmoothing.Point> Readings() =>
-        [.. Raw.Select((sgv, i) => new TrioSmoothing.Point(Base + i * 300, sgv))];
-
-    private static List<TrioSmoothing.Loop> Loops(int count = 5) =>
-        [.. Trio.Take(count).Select((bg, i) => new TrioSmoothing.Loop(Base + i * 300 + 9, bg))];
-
-    private const double Now = Base + 4 * 300 + 30;
+    private static List<TrioSmoothing.Point> Points(int[] values, double[] times) =>
+        [.. values.Select((v, i) => new TrioSmoothing.Point(Base + times[i], v))];
 
     [Fact]
-    public void EachReading_TakesTheBgTrioUploadedWithItsLoop() =>
-        Assert.Equal(Trio.Select(bg => (double?)bg), TrioSmoothing.LoopValues(Readings(), Loops()));
+    public void RealReadings_AreSmoothedAsTrioDoes() =>
+        Assert.Equal(RealSmoothed, TrioSmoothing.Smoothed(Points(RealValues, RealTimes)));
 
     [Fact]
-    public void Readings_ShowTriosValuesWithTheArrowOfTheirSlope()
+    public void TheOrderGiven_DoesNotMatter()
     {
-        var shown = TrioSmoothing.Shown(Readings(), Loops(), Now);
-        Assert.Equal(Trio, shown.Select(s => s!.Value.Sgv));
-        Assert.Equal("DoubleDown", shown[^1]!.Value.Direction);
-        Assert.Null(shown[0]!.Value.Direction);
+        var backward = Points(RealValues, RealTimes);
+        backward.Reverse();
+        Assert.Equal(Enumerable.Reverse(RealSmoothed), TrioSmoothing.Smoothed(backward));
     }
 
     [Fact]
-    public void TheNewestReading_WaitsForTriosLoop_ThenShowsRawIfTrioIsNotLooping()
+    public void AfterAGap_FewerThanFourReadingsStayRaw()
     {
-        Assert.Null(TrioSmoothing.Shown(Readings(), Loops(4), Now)[^1]);
-        Assert.Equal(216, TrioSmoothing.Shown(Readings(), Loops(4), Base + 4 * 300 + TrioSmoothing.LoopWait + 1)[^1]!.Value.Sgv);
+        double[] times = [0, 300, 600, 900, 1200, 1500, 2700, 3000, 3300];
+        int[] values = [100, 104, 110, 118, 124, 131, 150, 152, 149];
+        int[] short3 = [100, 103, 108, 114, 121, 128, 150, 152, 149];
+        int[] grown = [100, 103, 108, 114, 121, 128, 150, 152, 151, 149];
+        Assert.Equal(short3, TrioSmoothing.Smoothed(Points(values, times)));
+        Assert.Equal(grown, TrioSmoothing.Smoothed(Points([.. values, 147], [.. times, 3600])));
     }
 
     [Fact]
-    public void ACopyTrioPassedOver_IsLeftOut()
+    public void FingerSticks_KeepTheirValueAndAreLeftOut()
     {
-        var readings = Readings();
-        readings.Insert(2, new TrioSmoothing.Point(Base + 580, 256));
-        var shown = TrioSmoothing.Shown(readings, Loops(), Now);
-        Assert.Null(shown[2]);
-        Assert.Equal(274, shown[3]!.Value.Sgv);
+        var input = Points(RealValues, RealTimes);
+        input.Insert(15, new TrioSmoothing.Point(Base + 4300, 400, IsManual: true));
+        var smoothed = TrioSmoothing.Smoothed(input).ToList();
+        Assert.Equal(400, smoothed[15]);
+        smoothed.RemoveAt(15);
+        Assert.Equal(RealSmoothed, smoothed);
     }
 
     [Fact]
-    public void ALoopAfterAFingerStick_IsNotTakenForTheReadingBefore()
+    public void AReadingWithinThreeAndAHalfMinutes_TakesTheValueBefore()
     {
-        var readings = Readings();
-        readings.Add(new TrioSmoothing.Point(Base + 4 * 300 + 5, 100, IsManual: true));
-        var values = TrioSmoothing.LoopValues(readings, Loops());
-        Assert.Null(values[4]);
-        Assert.Null(values[5]);
+        var input = Points(RealValues, RealTimes);
+        input.Add(new TrioSmoothing.Point(Base + 8761, 200));
+        Assert.Equal(273, TrioSmoothing.Smoothed(input)[^1]);
     }
+
+    [Fact]
+    public void Arrows_FollowTheSmoothedSlope()
+    {
+        var result = TrioSmoothing.SmoothedWithArrows(Points(RealValues, RealTimes));
+        Assert.Equal(273, result[^1].Sgv);
+        Assert.Equal("SingleDown", result[^1].Direction);
+        Assert.Null(result[0].Direction);
+        var older = new TrioSmoothing.Point(0, 100);
+        string? Arrow(int delta) => TrioSmoothing.Direction(older, new TrioSmoothing.Point(300, 100 + delta));
+        Assert.Equal("Flat", Arrow(5));
+        Assert.Equal("FortyFiveDown", Arrow(-5));
+        Assert.Equal("SingleUp", Arrow(15));
+        Assert.Equal("DoubleDown", Arrow(-20));
+        Assert.Null(TrioSmoothing.Direction(older, new TrioSmoothing.Point(1200, 100)));
+    }
+
+    private static IEnumerable<TrioSmoothing.Loop> Loops(IEnumerable<double> bgs) =>
+        bgs.Select((bg, i) => new TrioSmoothing.Loop(Base + RealTimes[i] + 6, bg));
+
+    private const double Now = Base + 8701 + 30;
 
     [Fact]
     public void ThreeLoopsOffTheReading_MeanSmoothing()
     {
-        Assert.True(TrioSmoothing.Smoothing(Loops(), Readings(), Now));
-        var rawLoops = Raw.Select((sgv, i) => new TrioSmoothing.Loop(Base + i * 300 + 9, sgv));
-        Assert.Null(TrioSmoothing.Smoothing(rawLoops, Readings(), Now));
+        var input = Points(RealValues, RealTimes);
+        var bgs = RealValues.Select(v => (double)v).ToArray();
+        Assert.False(TrioSmoothing.Smoothing(Loops(bgs), input, Now));
+        bgs[27] += 2;
+        bgs[28] += 2;
+        Assert.Null(TrioSmoothing.Smoothing(Loops(bgs), input, Now));
+        bgs[29] += 16;
+        Assert.True(TrioSmoothing.Smoothing(Loops(bgs), input, Now));
+        Assert.True(TrioSmoothing.Smoothing(Loops(RealSmoothed.Select(v => (double)v)), input, Now));
     }
 
     [Fact]
-    public void EightLoopsOnTheRawValue_OrOneOffInTwelve_MeanNoSmoothing()
+    public void OneReadingAPointOff_LeavesSmoothingOff()
     {
-        var readings = Enumerable.Range(0, 12).Select(i => new TrioSmoothing.Point(Base + i * 300, 100 + i * 7 % 40)).ToList();
-        var loops = readings.Select(r => new TrioSmoothing.Loop(r.Date + 9, r.Sgv)).ToList();
-        const double later = Base + 11 * 300 + 30;
-        Assert.False(TrioSmoothing.Smoothing(loops, readings, later));
-        loops[9] = loops[9] with { Bg = loops[9].Bg + 1 };
-        Assert.False(TrioSmoothing.Smoothing(loops, readings, later));
-        loops[10] = loops[10] with { Bg = loops[10].Bg + 1 };
-        Assert.Null(TrioSmoothing.Smoothing(loops, readings, later));
+        var bgs = RealValues.Select(v => (double)v).ToArray();
+        bgs[22] += 1;
+        Assert.False(TrioSmoothing.Smoothing(Loops(bgs), Points(RealValues, RealTimes), Now));
     }
 
     [Fact]
     public void WithoutRecentLoops_NothingIsDecided()
     {
-        Assert.Null(TrioSmoothing.Smoothing(Loops(), Readings(), Base + 3 * 3600));
-        Assert.Null(TrioSmoothing.Smoothing([], Readings(), Now));
+        var bgs = RealValues.Select(v => (double)v);
+        Assert.Null(TrioSmoothing.Smoothing(Loops(bgs), Points(RealValues, RealTimes), Now + 3 * 3600));
+        Assert.Null(TrioSmoothing.Smoothing([], Points(RealValues, RealTimes), Now));
     }
 
     // MARK: - The hub following Trio
@@ -99,73 +134,74 @@ public class TrioSmoothingTests
     private static string Iso(double unix) =>
         DateTime.UnixEpoch.AddSeconds(unix).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
-    /// A Nightscout with the real readings, whose devicestatus answers each read with Trio's next loop,
-    /// from <paramref name="device"/>; the hub reads it <paramref name="reads"/> times.
-    private static async Task<PatientState> Patient(Func<DateTime> clock, int reads, string device = "Trio")
+    /// A Nightscout with the real readings, the newest 20 seconds old, and a loop 6 seconds after each
+    /// reading on <paramref name="loopBgs"/>, from <paramref name="device"/>.
+    private static (PatientState State, DateTime Now) Patient(int[] loopBgs, string device = "Trio")
     {
-        var entries = new JsonArray([.. Enumerable.Range(0, Raw.Length).Reverse().Select(i => (JsonNode)new JsonObject
+        var now = DateTime.UnixEpoch.AddSeconds(Base + 8701 + 20);
+        var entries = new JsonArray([.. Enumerable.Range(0, RealValues.Length).Reverse().Select(i => (JsonNode)new JsonObject
         {
-            ["sgv"] = Raw[i],
-            ["date"] = (long)((Base + i * 300) * 1000),
+            ["sgv"] = RealValues[i],
+            ["date"] = (long)((Base + RealTimes[i]) * 1000),
             ["direction"] = "Flat",
             ["type"] = "sgv",
         })]);
-        var loop = 0;
+        JsonObject Loop(int i) => new()
+        {
+            ["device"] = device,
+            ["created_at"] = Iso(Base + RealTimes[i] + 8),
+            ["openaps"] = new JsonObject
+            {
+                ["suggested"] = new JsonObject { ["bg"] = loopBgs[i], ["timestamp"] = Iso(Base + RealTimes[i] + 6) },
+            },
+        };
+        var allLoops = new JsonArray([.. Enumerable.Range(0, RealValues.Length).Reverse().Select(i => (JsonNode)Loop(i))]);
         var ns = new FakeNightscout()
             .Route("/api/v1/entries.json", entries.ToJsonString())
-            .Route("/api/v1/devicestatus.json", _ =>
-            {
-                var i = Math.Min(loop++, Raw.Length - 1);
-                return new JsonArray(new JsonObject
-                {
-                    ["device"] = device,
-                    ["created_at"] = Iso(Base + i * 300 + 10),
-                    ["openaps"] = new JsonObject
-                    {
-                        ["suggested"] = new JsonObject { ["bg"] = Trio[i], ["timestamp"] = Iso(Base + i * 300 + 9) },
-                    },
-                }).ToJsonString();
-            });
-        var state = new PatientState(new HttpClient(ns), "https://ns.example.org", null, NullLogger.Instance) { UtcNow = clock };
-        for (var r = 0; r < reads; r++) await state.RefreshAsync(true, TestContext.Current.CancellationToken);
-        return state;
+            .Route("/api/v1/devicestatus.json", r => FakeNightscout.Query(r, "find[openaps][$exists]") == "true"
+                ? allLoops.ToJsonString()
+                : new JsonArray(Loop(RealValues.Length - 1)).ToJsonString());
+        var state = new PatientState(new HttpClient(ns), "https://ns.example.org", null, NullLogger.Instance)
+        {
+            UtcNow = () => now,
+        };
+        return (state, now);
     }
 
-    private static DateTime At(double unix) => DateTime.UnixEpoch.AddSeconds(unix);
-
     [Fact]
-    public async Task WhileTrioSmooths_TheLiveActivityShowsTriosValue()
+    public async Task WhileTrioSmooths_TheLiveActivityShowsWhatItsAlgorithmSees()
     {
-        var now = At(Now);
-        using var state = await Patient(() => now, reads: 5);
+        var (state, now) = Patient(RealSmoothed);
+        using var _ = state;
+        await state.RefreshAsync(true, TestContext.Current.CancellationToken);
         Assert.True(state.TrioSmooths);
         var snapshot = state.BuildSnapshot(ClientSettings.Default, now)!;
-        Assert.Equal(235, snapshot["glucose"]!.GetValue<double>());
-        Assert.Equal(-22, snapshot["delta"]!.GetValue<double>());
-        Assert.Equal(235, state.LatestReading?.Mgdl);
-        Assert.Equal("DoubleDown", state.LatestDirection);
-        // The bundle keeps the raw readings: LoopFollow pairs them with Trio's loops itself.
+        Assert.Equal(273, snapshot["glucose"]!.GetValue<double>());
+        Assert.Equal(-16, snapshot["delta"]!.GetValue<double>());
+        Assert.Equal(273, state.LatestReading?.Mgdl);
+        Assert.Equal("SingleDown", state.LatestDirection);
+        // The app smooths the bundle's readings itself: they stay raw.
         var entries = state.BundleChanges(0, null)["parts"]!["entries"]!["data"]!.AsArray();
-        Assert.Equal(216, entries[0]!["sgv"]!.GetValue<int>());
+        Assert.Equal(257, entries[0]!["sgv"]!.GetValue<int>());
     }
 
     [Fact]
-    public async Task TheNewestReading_WaitsForTriosLoop_ThenShowsRaw()
+    public async Task WhileTrioDoesNotSmooth_TheReadingsStayRaw()
     {
-        var now = At(Now);
-        using var state = await Patient(() => now, reads: 4);
-        Assert.True(state.TrioSmooths);
+        var (state, now) = Patient(RealValues);
+        using var _ = state;
+        await state.RefreshAsync(true, TestContext.Current.CancellationToken);
+        Assert.False(state.TrioSmooths);
         Assert.Equal(257, state.BuildSnapshot(ClientSettings.Default, now)!["glucose"]!.GetValue<double>());
-        now = At(Base + 4 * 300 + TrioSmoothing.LoopWait + 1);
-        Assert.Equal(216, state.BuildSnapshot(ClientSettings.Default, now)!["glucose"]!.GetValue<double>());
     }
 
     [Fact]
     public async Task AnotherLoopingApp_IsNeverTakenForTrioSmoothing()
     {
-        var now = At(Now);
-        using var state = await Patient(() => now, reads: 5, device: "openaps://phone");
+        var (state, now) = Patient(RealSmoothed, device: "openaps://phone");
+        using var _ = state;
+        await state.RefreshAsync(true, TestContext.Current.CancellationToken);
         Assert.False(state.TrioSmooths);
-        Assert.Equal(216, state.BuildSnapshot(ClientSettings.Default, now)!["glucose"]!.GetValue<double>());
+        Assert.Equal(257, state.BuildSnapshot(ClientSettings.Default, now)!["glucose"]!.GetValue<double>());
     }
 }
