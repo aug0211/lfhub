@@ -34,7 +34,14 @@ public static partial class HubInfo
     /// <summary>Fork: an admin renames any of the patient's devices (PUT /v1/devices/{id}/name).</summary>
     public const string DeviceNames = "deviceNames";
 
+    /// <summary>
+    /// Fork: an app that reports this has a notification category of its own for each alarm, with its two
+    /// snoozes and Acknowledge; the hub names it on the alarm's pushes ("lfhub-alarm-" and its id). The
+    /// watch's Snooze can carry its length (<c>units</c>).
+    /// </summary>
+    public const string QuickSnooze = "quickSnooze";
+
     [SuppressMessage("Performance", "CA1810:Initialize reference type static fields inline",
         Justification = "Adds the fork's features to the list in HubInfo.cs without changing its line.")]
-    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users, BundleChanges, Tapbacks, DeviceNames];
+    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users, BundleChanges, Tapbacks, DeviceNames, QuickSnooze];
 }

@@ -138,6 +138,7 @@ public sealed partial class HubEngine
             ? JsonSerializer.Deserialize(json, StoredJsonContext.Default.AlarmState) ?? new AlarmState()
             : new AlarmState();
         ApplyWatchSnoozes(alarms, export.Alarms, alarmState, now); // Fork: snoozes begun on the watch.
+        WakeAtSnoozeEnd(device, alarms, config, now); // Fork: checked the moment a snooze ends.
 
         var stops = new List<(ActiveAlarm Alarm, AlarmStopReason Reason)>();
 
@@ -201,7 +202,7 @@ public sealed partial class HubEngine
             // with the default sound, and plays no alarm sound.
             active = send = new ActiveAlarm(fire.AlarmId, $"{fire.Type.Emoji()} {fire.Title}", fire.Subtitle, fire.Body,
                 fire.PlaySound ? NotificationSoundName(fire.SoundFile) : "default", fire.Type.SymbolName(),
-                fire.ActionTitle == "Acknowledge" ? "lfhub-ack" : "category", fire.PlaySound,
+                AlarmCategory(device, fire.AlarmId, fire.ActionTitle == "Acknowledge" ? "lfhub-ack" : "category"), fire.PlaySound, // Fork: its own snoozes
                 fire.PlaySound && fire.RepeatSound, now, now, null,
                 DisabledWhenFired: disable.Contains(fire.AlarmId),
                 PerReading: AlertPerReading && fire.PlaySound && fire.RepeatSound);

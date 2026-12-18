@@ -110,7 +110,9 @@ public sealed partial class HubEngine
     }
 
     private static string WatchCategoryFor(string category) =>
-        category == "lfhub-ack" ? WatchAcknowledgeCategory : WatchCategory;
+        category.StartsWith(AlarmCategoryPrefix, StringComparison.Ordinal)
+            ? WatchAlarmCategoryPrefix + category[AlarmCategoryPrefix.Length..]
+            : category == "lfhub-ack" ? WatchAcknowledgeCategory : WatchCategory;
 
     /// <summary>
     /// Fork: the alarm push the phone was just sent (<paramref name="receipt"/> its receipt token,
@@ -306,7 +308,15 @@ public sealed partial class HubEngine
     /// and holds until the phone's own alarm upload carries it. <paramref name="device"/> is as it
     /// was read before the call handled the alarm on it. A failure is logged and goes no further.
     /// </summary>
-    public async Task LinkedAlarmHandledAsync(Device device, Guid alarmId, bool snooze, DateTime? at,
+    public Task LinkedAlarmHandledAsync(Device device, Guid alarmId, bool snooze, DateTime? at,
+        CancellationToken ct) =>
+        LinkedAlarmHandledAsync(device, alarmId, snooze, at, null, ct);
+
+    /// <summary>
+    /// Fork: as the overload without <paramref name="units"/>, with the snooze the watch's button gives:
+    /// <paramref name="units"/> of the alarm's snooze unit, as its second snooze does; null for its default.
+    /// </summary>
+    public async Task LinkedAlarmHandledAsync(Device device, Guid alarmId, bool snooze, DateTime? at, int? units,
         CancellationToken ct)
     {
         try
@@ -320,7 +330,7 @@ public sealed partial class HubEngine
             // Handled on the watch: the watch took its notification away itself.
             _watchAlarms.TryRemove((device.Id, alarmId), out _);
             foreach (var phone in await LinkedPhonesAsync(device))
-                await HandledOnWatchAsync(phone, device, alarmId, snooze, at, ct);
+                await HandledOnWatchAsync(phone, device, alarmId, snooze, at, units, ct);
         }
         catch (Exception ex)
         {
@@ -330,11 +340,11 @@ public sealed partial class HubEngine
     }
 
     private async Task HandledOnWatchAsync(Device phone, Device watch, Guid alarmId, bool snooze, DateTime? at,
-        CancellationToken ct)
+        int? units, CancellationToken ct)
     {
         var now = UtcNow;
         DateTime? until = null;
-        if (snooze && SnoozeLength(phone, alarmId) is { } length)
+        if (snooze && SnoozeLength(phone, alarmId, units) is { } length)
         {
             var start = now;
             if (at is { } tapped && tapped < now)
@@ -354,13 +364,20 @@ public sealed partial class HubEngine
             await StopRingingAsync(phone, ringing, AlarmStopReason.Silenced, ct);
     }
 
-    /// The snooze the phone's own Snooze gives the alarm: its snooze duration, in LoopFollow's unit for its type.
-    private TimeSpan? SnoozeLength(Device phone, Guid alarmId)
+    /// The snooze the phone's own Snooze gives the alarm: its snooze duration, in LoopFollow's unit for its
+    /// type; or <paramref name="units"/> of that unit, for the watch's second snooze, at most a month.
+    private TimeSpan? SnoozeLength(Device phone, Guid alarmId, int? units = null)
     {
-        if (AlarmExport(phone)?.Alarms.FirstOrDefault(a => a.Id == alarmId) is not { SnoozeDuration: > 0 } alarm
+        if (AlarmExport(phone)?.Alarms.FirstOrDefault(a => a.Id == alarmId) is not { } alarm
             || SnoozeUnit(alarm.Type) is not { } unit) return null;
-        return unit * alarm.SnoozeDuration;
+        var count = units is > 0 ? units.Value : alarm.SnoozeDuration;
+        if (count <= 0) return null;
+        var length = unit * count;
+        return length > MaxWatchSnooze ? MaxWatchSnooze : length;
     }
+
+    /// The longest snooze the watch's buttons give.
+    private static readonly TimeSpan MaxWatchSnooze = TimeSpan.FromDays(31);
 
     /// LoopFollow's snooze unit for each alarm type (AlarmType+Snooze.swift); none for Temporary.
     private static TimeSpan? SnoozeUnit(AlarmType type) => type switch
