@@ -74,7 +74,8 @@ public sealed record UserDeviceEntry(Guid Id, string Kind);
 public sealed record UserNameRequest(string? Name);
 
 /// <summary>Fork: GET /v1/pager/messages: the person who asked, and their pages and replies of the last day.</summary>
-public sealed record PagerMessagesResponse(Guid? Me, IEnumerable<PagerMessageEntry> Messages);
+/// <param name="Change">Pager's last change as these were read, for ?since= on the next request.</param>
+public sealed record PagerMessagesResponse(Guid? Me, IEnumerable<PagerMessageEntry> Messages, long? Change = null);
 
 /// <summary>Fork: how a page went: the people it reached of those it went to.</summary>
 public sealed record PageResponse(int Reached, int People, DateTime At);
@@ -285,10 +286,18 @@ public static partial class HubApi
             };
         });
 
-        v1.MapGet("/pager/messages", async (HttpContext ctx, HubStore store, HubEngine engine) =>
+        // With ?since= the change an earlier answer gave, and ?wait= seconds (at most 25), it holds the
+        // request until Pager changes and answers 304 if it doesn't: an open chat on a device without
+        // the live bundle, as the watch, follows Pager this way, in one request per change.
+        v1.MapGet("/pager/messages", async (HttpContext ctx, HubStore store, HubEngine engine, long? since, int? wait,
+            CancellationToken ct) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             if (!conversations.TryTake(device.Id)) return TooManyRequests(ctx, "too many requests");
+            if (since is { } known && wait is > 0 && !await WaitForPagerAsync(engine, device.PatientId, known, wait.Value, ct))
+                return Results.StatusCode(304);
+            // Read before the conversation, so a change while it is read shows on the next request.
+            var change = engine.PagerChange(device.PatientId);
             var conversation = await engine.PagerConversationAsync(device);
             var receipts = (conversation.Receipts ?? []).ToLookup(r => r.PageId);
             return Results.Ok(new PagerMessagesResponse(conversation.Me, conversation.Messages.Select(m =>
@@ -297,7 +306,7 @@ public static partial class HubApi
                     UnixSeconds(m.SentAt) ?? 0, m.DoneBy, m.DoneByName, UnixSeconds(m.DoneAt),
                     UnixSeconds(m.CanceledAt),
                     receipts[m.Id].Select(r => new PagerReceiptEntry(r.PersonId, r.PersonName,
-                        UnixSeconds(r.DeliveredAt), UnixSeconds(r.ReadAt))).ToList())).ToList()));
+                        UnixSeconds(r.DeliveredAt), UnixSeconds(r.ReadAt))).ToList())).ToList(), change));
         });
 
         // Waits, up to `wait` seconds (at most 25), until Pager changes for the patient: a page, reply,
@@ -309,25 +318,43 @@ public static partial class HubApi
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             var patient = device.PatientId;
-            if (since is { } known && known == engine.PagerChange(patient) && wait is > 0)
+            if (since is { } known && wait is > 0) await WaitForPagerAsync(engine, patient, known, wait.Value, ct);
+            return Results.Ok(new PagerChangeResponse(engine.PagerChange(patient)));
+        });
+
+        // The patient's bundle with only the parts that changed after ?since=, of the hub's copy ?epoch=
+        // (another copy's, or none, gets every part, with "full" true): what /v1/patient/bundle gives,
+        // so an open app's long poll takes a Pager change or a new reading without every other part
+        // again. With ?wait= as well (at most 30 s) it holds the request until the bundle changes, and
+        // answers 304 if it doesn't, as /v1/patient/bundle does.
+        v1.MapGet("/patient/bundle/changes", async (HttpContext ctx, HubStore store, HubEngine engine, long? since,
+            int? wait, string? epoch, CancellationToken ct) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var patient = device.PatientId;
+            if (since is { } known && known > 0 && epoch is not null && epoch == engine.BundleEpoch(patient)
+                && known == engine.BundleVersion(patient))
             {
-                var (changes, subscription) = engine.ListenForPager(patient);
+                if (wait is not > 0) return Results.StatusCode(304);
+                var (versions, subscription) = engine.ListenForBundles(patient);
                 using (subscription)
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    timeout.CancelAfter(TimeSpan.FromSeconds(Math.Min(wait.Value, 25)));
+                    timeout.CancelAfter(TimeSpan.FromSeconds(Math.Min(wait.Value, 30)));
                     try
                     {
-                        while (engine.PagerChange(patient) == known)
-                            await changes.ReadAsync(timeout.Token);
+                        while (engine.BundleVersion(patient) == known)
+                            await versions.ReadAsync(timeout.Token);
                     }
                     catch (OperationCanceledException)
                     {
-                        return Results.Ok(new PagerChangeResponse(known));
+                        return Results.StatusCode(304);
                     }
                 }
             }
-            return Results.Ok(new PagerChangeResponse(engine.PagerChange(patient)));
+            return engine.BundleChanges(patient, since ?? 0, epoch) is { } bundle
+                ? Results.Text(bundle.ToJsonString(), "application/json")
+                : Results.Problem("the patient is not followed yet", statusCode: 503);
         });
 
         // A page's delivery receipt: the device that showed it posts back the token its push carried.
@@ -502,6 +529,30 @@ public static partial class HubApi
         new(user.Id, user.Name, user.Me, user.Devices.Select(UserDeviceEntryOf).ToList(), UnixSeconds(user.PhotoAt),
             user.SenderName);
 
+    /// Fork: waits up to <paramref name="wait"/> seconds (at most 25) while Pager's last change for the
+    /// patient is still <paramref name="since"/>; whether it changed.
+    private static async Task<bool> WaitForPagerAsync(HubEngine engine, Guid patientId, long since, int wait,
+        CancellationToken ct)
+    {
+        if (engine.PagerChange(patientId) != since) return true;
+        var (changes, subscription) = engine.ListenForPager(patientId);
+        using (subscription)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Min(wait, 25)));
+            try
+            {
+                while (engine.PagerChange(patientId) == since)
+                    await changes.ReadAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Fork: the page or reply <paramref name="about"/> belongs to a page to everyone: it is one, or it
     /// answers one.
     private static async Task<bool> AnswersEveryoneAsync(HubStore store, Guid patientId, Guid about)
@@ -558,7 +609,7 @@ public static partial class HubApi
         // With ?ownUser=true, for testing, the Mac is claimed by itself: a user of its own, "Test" until
         // renamed, which pages and is paged apart from whoever claimed it before.
         v1.MapPost("/devices/{deviceId:guid}/claim", async (Guid deviceId, bool? ownUser, HttpContext ctx,
-            HubStore store, ILogger<HubEngine> log) =>
+            HubStore store, HubEngine engine, ILogger<HubEngine> log) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             var devices = await store.DevicesForPatientAsync(device.PatientId);
@@ -574,13 +625,15 @@ public static partial class HubApi
             await store.MergeSettingsAsync(deviceId, settings);
             if (own) log.LogInformation("Mac {Mac} made a user of its own by {Device}", deviceId, device.Id);
             else log.LogInformation("Mac {Mac} claimed by {Device}", deviceId, device.Id);
+            // Its person changed: the Mac's open Pager, and everyone's users, follow at once.
+            engine.PeopleChanged(device.PatientId);
             var claimed = HubEngine.MacClaims(await store.DevicesForPatientAsync(device.PatientId))
                 .First(m => m.Id == deviceId);
             return Results.Ok(new MacEntry(claimed.Id, claimed.ClaimedBy, claimed.ClaimedByName));
         });
 
         v1.MapDelete("/devices/{deviceId:guid}/claim", async (Guid deviceId, HttpContext ctx, HubStore store,
-            ILogger<HubEngine> log) =>
+            HubEngine engine, ILogger<HubEngine> log) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             var devices = await store.DevicesForPatientAsync(device.PatientId);
@@ -589,6 +642,7 @@ public static partial class HubApi
             await store.MergeSettingsAsync(deviceId,
                 new System.Text.Json.Nodes.JsonObject { [HubEngine.ClaimedByKey] = null });
             log.LogInformation("Mac {Mac} released by {Device}", deviceId, device.Id);
+            engine.PeopleChanged(device.PatientId);
             return Results.NoContent();
         });
     }
