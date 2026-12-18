@@ -226,6 +226,26 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
     }
 
     [Fact]
+    public async Task Reply_ToEveryone_OnlyAnswersAPageToEveryone()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("Linc");
+        var id = await PageAsync(sender.Key, "all", "dinner");
+
+        // A nudge on a page to everyone goes to everyone, as a reply to it.
+        var nudge = await PageAsync(sender.Key, "all", "❗️ dinner", id);
+        var (_, reply, _) = Assert.Single(_apns.Pages, p => p.Token == person.Token && p.Page.PageId == nudge);
+        Assert.Equal(PageKind.Reply, reply.Kind);
+        Assert.Equal(id, reply.About);
+        Assert.Null(Message(await MessagesAsync(person.Key), nudge)!["to"]);
+
+        // One on a page between two people does not.
+        var direct = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/v1/pager/page", sender.Key,
+            new { to = "all", text = "❗️ take 1 tab", about = direct })).StatusCode);
+    }
+
+    [Fact]
     public async Task Reply_ToAPageThatIsGone_StillGoes()
     {
         var sender = await PersonAsync("Dad");
