@@ -30,7 +30,11 @@ public sealed partial class HubEngine
     /// <param name="Known">The person paged is one of the patient's; false for an unknown id or the sender.</param>
     /// <param name="Reached">The people whose watch or phone took the page.</param>
     /// <param name="People">The people it went to.</param>
-    public sealed record PageOutcome(bool Known, int Reached, int People, DateTime At);
+    public sealed record PageOutcome(bool Known, int Reached, int People, DateTime At)
+    {
+        /// The page came from a Mac no one has claimed, which pages for no one.
+        public bool Unclaimed { get; init; }
+    }
 
     /// <summary>A voice clip a page brings: AAC in an MP4 container, as the watch records it.</summary>
     /// <param name="Ms">How long it plays, in milliseconds, as the sender gave it.</param>
@@ -148,6 +152,7 @@ public sealed partial class HubEngine
         var from = PersonOf(sender, devices);
         var fromDevice = devices.FirstOrDefault(d => d.Id == from) ?? sender;
         var at = UtcNow;
+        if (from is null && IsMac(sender)) return new PageOutcome(false, 0, 0, at) { Unclaimed = true };
 
         List<Device> targets;
         if (to is { } id)
@@ -177,7 +182,7 @@ public sealed partial class HubEngine
         };
         await KeepMessageAsync(new PagerMessage(page.PageId, sender.PatientId, fromDevice.Id, fromName, to,
             replyTo, about is not null, text, held?.Ms, at));
-        var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p, page, ct)));
+        var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p, page, devices, ct)));
         var reached = results.Count(r => r);
         if (held is null)
             _log.LogInformation("Page {Page} from {Device} to {Target}: {Reached} of {Count} reached", page.PageId,
@@ -253,7 +258,7 @@ public sealed partial class HubEngine
                 About = page.Id,
                 HadVoice = page.VoiceMs is not null,
             };
-            toSender = await PagePersonAsync(sender, alert, ct);
+            toSender = await PagePersonAsync(sender, alert, devices, ct);
         }
 
         var phones = Phones(devices);
@@ -267,7 +272,7 @@ public sealed partial class HubEngine
                 DoneBy = me,
                 DoneByName = person.Id == me ? "you" : myName,
             };
-            await UpdatePersonAsync(person, update, caller.Id, ct);
+            await UpdatePersonAsync(person, update, caller.Id, devices, ct);
         }
         _log.LogInformation("Page {Page} done by {Device}; its sender {Reached}", page.Id, caller.Id,
             toSender ? "was told" : "could not be told");
@@ -309,7 +314,7 @@ public sealed partial class HubEngine
             Kind = PageKind.Cancel,
             About = page.Id,
         };
-        var results = await Task.WhenAll(people.Select(p => PagePersonAsync(p, push, ct)));
+        var results = await Task.WhenAll(people.Select(p => PagePersonAsync(p, push, devices, ct)));
         _log.LogInformation("Page {Page} canceled by {Device}: {Reached} of {Count} told", page.Id, caller.Id,
             results.Count(r => r), people.Count);
         return new PageCancel(CancelOutcome.Canceled, page with { CanceledAt = now });
@@ -317,11 +322,14 @@ public sealed partial class HubEngine
 
     /// <summary>
     /// The page's update, where the person got the page: their watch, else their phone, as
-    /// <see cref="PagePersonAsync"/> sends it; not to <paramref name="skip"/>, the device that marked it
-    /// done, which dismissed the alert itself.
+    /// <see cref="PagePersonAsync"/> sends it, and their Macs; not to <paramref name="skip"/>, the device
+    /// that marked it done, which dismissed the alert itself.
     /// </summary>
-    private async Task UpdatePersonAsync(Device phone, PagePush update, Guid skip, CancellationToken ct)
+    private async Task UpdatePersonAsync(Device phone, PagePush update, Guid skip, List<Device> devices,
+        CancellationToken ct)
     {
+        foreach (var mac in MacsOf(phone, devices).Where(m => m.Id != skip))
+            await PageDeviceAsync(mac, update, ct);
         try
         {
             if (await LinkedWatchAsync(phone) is { Apns: { } watchApns } watch)
@@ -410,8 +418,38 @@ public sealed partial class HubEngine
 
     private static byte[] VoiceTokenHash(string token) => SHA256.HashData(Encoding.UTF8.GetBytes(token));
 
-    /// The person's watch, then their phone if the watch did not take the page.
-    private async Task<bool> PagePersonAsync(Device phone, PagePush page, CancellationToken ct)
+    /// <summary>
+    /// The person's watch, then their phone if the watch did not take the page; and the Macs they
+    /// claimed, which show it too. The person is reached when any of them takes it.
+    /// </summary>
+    private async Task<bool> PagePersonAsync(Device phone, PagePush page, List<Device> devices, CancellationToken ct)
+    {
+        var reached = await PageWatchOrPhoneAsync(phone, page, ct);
+        foreach (var mac in MacsOf(phone, devices))
+            reached |= await PageDeviceAsync(mac, page, ct);
+        return reached;
+    }
+
+    /// One Mac's copy of a page, or of its update; a critical alert where the Mac allows those.
+    private async Task<bool> PageDeviceAsync(Device mac, PagePush page, CancellationToken ct)
+    {
+        if (mac.Apns is not { } apns) return false;
+        try
+        {
+            var result = await _apns.SendPageAsync(apns, page, mac.CriticalAlerts, ct);
+            await TrackPushAsync(mac.Id, result, PushKind.Device);
+            if (!result.Delivered)
+                _log.LogWarning("Page {Page} to the Mac {Mac} failed: {Status}", page.PageId, mac.Id, result.Status);
+            return result.Delivered;
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Page {Page} to the Mac {Mac} failed: {Message}", page.PageId, mac.Id, ex.Message);
+            return false;
+        }
+    }
+
+    private async Task<bool> PageWatchOrPhoneAsync(Device phone, PagePush page, CancellationToken ct)
     {
         try
         {
@@ -438,17 +476,22 @@ public sealed partial class HubEngine
         }
     }
 
-    /// The devices that are people: not a watch any device names, nor a watch app's.
+    /// The devices that are people: not a watch any device names, nor a watch app's, nor a Mac.
     private static List<Device> Phones(List<Device> devices)
     {
         var watches = devices.Select(NamedWatch).OfType<Guid>().ToHashSet();
-        return devices.Where(d => !watches.Contains(d.Id) && !IsWatchApp(d)).ToList();
+        return devices.Where(d => !watches.Contains(d.Id) && !IsWatchApp(d) && !IsMac(d)).ToList();
     }
 
-    /// The device's person: the device, or the phone that names it as its watch; null for a watch no phone names.
+    /// <summary>
+    /// The device's person: the device, or the phone that names it as its watch, or the phone of the
+    /// person who claimed it, for a Mac; null for a watch no phone names, and for a Mac no one claimed.
+    /// </summary>
     private static Guid? PersonOf(Device device, List<Device> devices)
     {
         if (devices.FirstOrDefault(d => NamedWatch(d) == device.Id) is { } phone) return phone.Id;
+        if (IsMac(device))
+            return ClaimedBy(device) is { } owner && Phones(devices).Any(p => p.Id == owner) ? owner : null;
         return IsWatchApp(device) ? null : device.Id;
     }
 
