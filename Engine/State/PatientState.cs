@@ -398,7 +398,7 @@ public sealed partial class PatientState : IDisposable
         lock (_lock)
         {
             _bg = bg;
-            EvaluateSmoothing(); // Fork: Trio's smoothed BG while it smooths
+            EvaluateSmoothing(); // Fork: what Trio's algorithm sees while it smooths
             ApplySmoothing(bg); // Fork
             if (bg.Window(days).Count >= 2) _bgShown = bg;
 
@@ -475,7 +475,7 @@ public sealed partial class PatientState : IDisposable
                     break;
             }
         }
-        NoteLoops(response); // Fork: Trio's smoothed BG, from its loops
+        await NoteLoopsAsync(response, ct); // Fork: Trio's smoothing, from its loops
     }
 
     /// Treatments.swift WebLoadNSTreatments, then the insert-time lookups
@@ -864,7 +864,7 @@ public sealed partial class PatientState : IDisposable
             var from = Swift.Unix(ProcessedAt) - downloadDays * 24 * 3600.0;
             var list = new List<Reading>();
             for (var i = Readings.Count - 1; i >= 0; i--)
-                if (Readings[i].Date >= from && Readings[i].Sgv <= 600 && Shown(Readings[i]) is { } shown) list.Add(shown); // Fork: as Trio ran on it
+                if (Readings[i].Date >= from && Readings[i].Sgv <= 600) list.Add(Shown(Readings[i])); // Fork: as Trio sees it
             return list;
         }
     }
