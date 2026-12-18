@@ -112,8 +112,8 @@ public sealed partial class HubEngine
     /// </summary>
     internal void PeopleChanged(Guid patientId)
     {
-        if (_runtimes.TryGetValue(patientId, out var rt))
-            rt.State.KeepPeoplePart(Interlocked.Increment(ref _pagerChanges));
+        var change = NotePagerChange(patientId);
+        if (_runtimes.TryGetValue(patientId, out var rt)) rt.State.KeepPeoplePart(change);
     }
 
     /// A photo LF Hub keeps: a JPEG, of at most <see cref="MaxPhotoBytes"/>.
