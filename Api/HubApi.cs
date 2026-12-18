@@ -95,6 +95,7 @@ public static partial class HubApi
         // younger than the stale threshold. Carries counts only, no identifiers or values.
         app.MapMethods("/status", ["GET", "HEAD"], async (HttpContext ctx, HubStore store, HubEngine engine) =>
         {
+            if (StatusRefused(ctx, statusKey)) return Results.StatusCode(401); // Fork: LFHUB_STATUS_REQUIRES_KEY
             var now = DateTime.UtcNow;
             var problems = new List<string>();
 
