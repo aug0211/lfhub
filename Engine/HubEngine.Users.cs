@@ -33,7 +33,19 @@ public sealed partial class HubEngine
     /// <param name="Id">The user's phone, which stands for them on Pager.</param>
     /// <param name="Me">The user of the device that asked.</param>
     /// <param name="Devices">Their phone, then their watch and Macs.</param>
-    public sealed record User(Guid Id, string Name, bool Me, IReadOnlyList<UserDevice> Devices);
+    /// <param name="PhotoAt">When they set their photo; null for none.</param>
+    /// <param name="SenderName">
+    /// The name their phone sends remote commands under (LoopFollow's user name, in its client settings),
+    /// by which the graph shows who sent a meal or bolus; null when it sends none.
+    /// </param>
+    public sealed record User(Guid Id, string Name, bool Me, IReadOnlyList<UserDevice> Devices,
+        DateTime? PhotoAt = null, string? SenderName = null);
+
+    /// The client setting in which a phone gives the name it sends remote commands under.
+    internal const string SenderNameKey = "lfSenderName";
+
+    /// The largest photo a user sets: a small JPEG.
+    public const int MaxPhotoBytes = 200 * 1024;
 
     /// <param name="Me">The user of the device that asked; null for a device no user has.</param>
     /// <param name="Others">The devices no user has: a watch no phone names, a Mac no one claimed.</param>
@@ -68,20 +80,45 @@ public sealed partial class HubEngine
         : IsWatchApp(device) || devices.Any(d => NamedWatch(d) == device.Id) ? DeviceKind.Watch
         : DeviceKind.Phone;
 
-    /// The patient's users, each with their devices, and the devices no user has.
-    public static UserList Users(Device caller, List<Device> devices)
+    /// The patient's users, each with their devices and when they set a photo (<paramref name="photos"/>),
+    /// and the devices no user has.
+    public static UserList Users(Device caller, List<Device> devices,
+        IReadOnlyDictionary<Guid, DateTime>? photos = null)
     {
         var me = PersonOf(caller, devices);
         var users = Phones(devices).Select(phone => new User(phone.Id, UserName(phone), me == phone.Id,
             devices.Where(d => PersonOf(d, devices) == phone.Id)
                 .Select(d => new UserDevice(d.Id, KindOf(d, devices)))
                 .OrderBy(d => d.Kind)
-                .ToList())).ToList();
+                .ToList(),
+            photos is not null && photos.TryGetValue(phone.Id, out var at) ? at : null,
+            SenderName(phone))).ToList();
         var others = devices.Where(d => PersonOf(d, devices) is null)
             .Select(d => new UserDevice(d.Id, KindOf(d, devices)))
             .ToList();
         return new UserList(me, users, others);
     }
+
+    /// The name the phone sends remote commands under; null for none.
+    private static string? SenderName(Device phone) =>
+        phone.ClientSettings[SenderNameKey] is JsonValue value && value.TryGetValue<string>(out var name)
+        && !string.IsNullOrWhiteSpace(name)
+            ? name.Trim()
+            : null;
+
+    /// <summary>
+    /// Users changed for the patient, a name or a photo: the bundle's "people" part moves, which ends
+    /// the long polls of their open apps at once, so they read the users again.
+    /// </summary>
+    internal void PeopleChanged(Guid patientId)
+    {
+        if (_runtimes.TryGetValue(patientId, out var rt))
+            rt.State.KeepPeoplePart(Interlocked.Increment(ref _pagerChanges));
+    }
+
+    /// A photo LF Hub keeps: a JPEG, of at most <see cref="MaxPhotoBytes"/>.
+    public static bool IsPhoto(ReadOnlySpan<byte> photo) =>
+        photo.Length is > 3 and <= MaxPhotoBytes && photo[0] == 0xFF && photo[1] == 0xD8 && photo[2] == 0xFF;
 
     /// Whether <paramref name="caller"/> may rename the user <paramref name="userId"/>.
     public static RenameCheck CheckRename(Device caller, Guid userId, List<Device> devices)

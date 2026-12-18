@@ -59,7 +59,10 @@ public sealed record MacListResponse(IEnumerable<MacEntry> Macs);
 public sealed record UsersResponse(Guid? Me, IEnumerable<UserEntry> Users, IEnumerable<UserDeviceEntry> Others);
 
 /// <summary>Fork: a user, by their phone's id, and their devices: their phone, watch and Macs.</summary>
-public sealed record UserEntry(Guid Id, string Name, bool Me, IEnumerable<UserDeviceEntry> Devices);
+/// <param name="Photo">When they set their photo, Unix seconds, which GET /v1/users/{id}/photo gives; null for none.</param>
+/// <param name="SenderName">The name their phone sends remote commands under; null for none.</param>
+public sealed record UserEntry(Guid Id, string Name, bool Me, IEnumerable<UserDeviceEntry> Devices,
+    long? Photo = null, string? SenderName = null);
 
 /// <summary>Fork: a device of a user, or of no one: "phone", "watch" or "mac".</summary>
 public sealed record UserDeviceEntry(Guid Id, string Kind);
@@ -386,13 +389,14 @@ public static partial class HubApi
         v1.MapGet("/users", async (HttpContext ctx, HubStore store) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
-            var users = HubEngine.Users(device, await store.DevicesForPatientAsync(device.PatientId));
+            var photos = await store.UserPhotoTimesAsync(device.PatientId);
+            var users = HubEngine.Users(device, await store.DevicesForPatientAsync(device.PatientId), photos);
             return Results.Ok(new UsersResponse(users.Me, users.Users.Select(UserEntryOf).ToList(),
                 users.Others.Select(UserDeviceEntryOf).ToList()));
         });
 
         v1.MapPut("/users/{userId:guid}/name", async (Guid userId, UserNameRequest req, HttpContext ctx,
-            HubStore store, ILogger<HubEngine> log) =>
+            HubStore store, HubEngine engine, ILogger<HubEngine> log) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             if (!renames.TryTake(device.Id)) return TooManyRequests(ctx, "too many renames");
@@ -409,14 +413,83 @@ public static partial class HubApi
             await store.MergeSettingsAsync(userId,
                 new System.Text.Json.Nodes.JsonObject { [HubEngine.UserNameKey] = name });
             log.LogInformation("User {User} renamed by {Device}", userId, device.Id);
-            var renamed = HubEngine.Users(device, await store.DevicesForPatientAsync(device.PatientId))
+            engine.PeopleChanged(device.PatientId);
+            var photos = await store.UserPhotoTimesAsync(device.PatientId);
+            var renamed = HubEngine.Users(device, await store.DevicesForPatientAsync(device.PatientId), photos)
                 .Users.First(u => u.Id == userId);
             return Results.Ok(UserEntryOf(renamed));
+        });
+
+        // A user's photo: a small JPEG, which their own devices or an admin's set or remove, and any
+        // of the patient's devices read.
+        v1.MapPut("/users/{userId:guid}/photo", async (Guid userId, HttpContext ctx, HubStore store,
+            HubEngine engine, ILogger<HubEngine> log) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!renames.TryTake(device.Id)) return TooManyRequests(ctx, "too many changes");
+            var check = HubEngine.CheckRename(device, userId, await store.DevicesForPatientAsync(device.PatientId));
+            if (PhotoProblem(check) is { } problem) return problem;
+            if (await ReadPhotoAsync(ctx.Request, ctx.RequestAborted) is not { } photo)
+                return Results.Problem($"the body: a JPEG of at most {HubEngine.MaxPhotoBytes / 1024} KB", statusCode: 400);
+            await store.SetUserPhotoAsync(userId, photo, time.GetUtcNow().UtcDateTime);
+            log.LogInformation("User {User} photo set by {Device}, {Bytes} bytes", userId, device.Id, photo.Length);
+            engine.PeopleChanged(device.PatientId);
+            return Results.NoContent();
+        });
+
+        v1.MapDelete("/users/{userId:guid}/photo", async (Guid userId, HttpContext ctx, HubStore store,
+            HubEngine engine, ILogger<HubEngine> log) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!renames.TryTake(device.Id)) return TooManyRequests(ctx, "too many changes");
+            var check = HubEngine.CheckRename(device, userId, await store.DevicesForPatientAsync(device.PatientId));
+            if (PhotoProblem(check) is { } problem) return problem;
+            if (await store.DeleteUserPhotoAsync(userId))
+            {
+                log.LogInformation("User {User} photo removed by {Device}", userId, device.Id);
+                engine.PeopleChanged(device.PatientId);
+            }
+            return Results.NoContent();
+        });
+
+        v1.MapGet("/users/{userId:guid}/photo", async (Guid userId, HttpContext ctx, HubStore store) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var devices = await store.DevicesForPatientAsync(device.PatientId);
+            if (!devices.Any(d => d.Id == userId) || await store.UserPhotoAsync(userId) is not { } photo)
+                return Results.Problem("no photo", statusCode: 404);
+            ctx.Response.Headers.CacheControl = "private, no-cache";
+            return Results.Bytes(photo.Photo, "image/jpeg");
         });
     }
 
     private static UserEntry UserEntryOf(HubEngine.User user) =>
-        new(user.Id, user.Name, user.Me, user.Devices.Select(UserDeviceEntryOf).ToList());
+        new(user.Id, user.Name, user.Me, user.Devices.Select(UserDeviceEntryOf).ToList(), UnixSeconds(user.PhotoAt),
+            user.SenderName);
+
+    /// Why a user's photo may not be set or removed by the caller; null when it may.
+    private static IResult? PhotoProblem(HubEngine.RenameCheck check) => check switch
+    {
+        HubEngine.RenameCheck.Unknown => Results.Problem("unknown user", statusCode: 404),
+        HubEngine.RenameCheck.NotYours => Results.Problem("only the user, or an admin, sets a user's photo",
+            statusCode: 403),
+        _ => null,
+    };
+
+    /// The request's body, when it is a photo LF Hub keeps (<see cref="HubEngine.IsPhoto"/>).
+    private static async Task<byte[]?> ReadPhotoAsync(HttpRequest request, CancellationToken ct)
+    {
+        if (request.ContentLength is > HubEngine.MaxPhotoBytes) return null;
+        var buffer = new byte[HubEngine.MaxPhotoBytes + 1];
+        var length = 0;
+        while (length < buffer.Length)
+        {
+            var read = await request.Body.ReadAsync(buffer.AsMemory(length), ct);
+            if (read == 0) break;
+            length += read;
+        }
+        return HubEngine.IsPhoto(buffer.AsSpan(0, length)) ? buffer.AsSpan(0, length).ToArray() : null;
+    }
 
     private static UserDeviceEntry UserDeviceEntryOf(HubEngine.UserDevice device) =>
         new(device.Id, device.Kind switch

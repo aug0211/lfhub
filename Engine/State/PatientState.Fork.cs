@@ -23,6 +23,13 @@ public sealed partial class PatientState
     internal void KeepPagerPart(long change) =>
         KeepBundlePart("pager", new System.Text.Json.Nodes.JsonObject { ["change"] = change });
 
+    /// <summary>
+    /// Fork: the bundle's "people" part, which moves whenever a user's name or photo changes, so an
+    /// open app reads the users again at once. <paramref name="change"/> only ever grows.
+    /// </summary>
+    internal void KeepPeoplePart(long change) =>
+        KeepBundlePart("people", new System.Text.Json.Nodes.JsonObject { ["change"] = change });
+
     private void NoteNightscoutNewest(List<Reading> nsData)
     {
         if (nsData.Count == 0) return;

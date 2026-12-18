@@ -124,6 +124,23 @@ internal sealed partial class FakeStore
             .Where(r => PagerMessages.Any(m => m.Id == r.PageId && m.PatientId == patientId && m.SentAt > since))
             .ToList());
 
+    /// Fork: users' photos, as lfhub.user_photos holds them, by their phone's id.
+    public Dictionary<Guid, (byte[] Photo, DateTime At)> UserPhotos { get; } = new();
+
+    public Task SetUserPhotoAsync(Guid personId, byte[] photo, DateTime at)
+    {
+        UserPhotos[personId] = (photo, at);
+        return Task.CompletedTask;
+    }
+
+    public Task<bool> DeleteUserPhotoAsync(Guid personId) => Task.FromResult(UserPhotos.Remove(personId));
+
+    public Task<(byte[] Photo, DateTime At)?> UserPhotoAsync(Guid personId) =>
+        Task.FromResult<(byte[], DateTime)?>(UserPhotos.TryGetValue(personId, out var photo) ? photo : null);
+
+    public Task<Dictionary<Guid, DateTime>> UserPhotoTimesAsync(Guid patientId) =>
+        Task.FromResult(UserPhotos.ToDictionary(p => p.Key, p => p.Value.At));
+
     /// Fork: where the patient's page <paramref name="id"/> is, while it is neither done nor canceled; -1 otherwise.
     private int Open(Guid patientId, Guid id) => PagerMessages.FindIndex(m =>
         m.PatientId == patientId && m.Id == id && !m.Reply && m.DoneBy is null && m.CanceledAt is null);

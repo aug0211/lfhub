@@ -130,6 +130,23 @@ public sealed class UsersApiTests(PostgresFixture db) : IClassFixture<PostgresFi
     private Task<HttpResponseMessage> RenameAsync(string key, Guid user, string? name) =>
         SendAsync(HttpMethod.Put, $"/v1/users/{user}/name", key, new { name });
 
+    /// The start of a JPEG, which is all the hub checks.
+    private static readonly byte[] Jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46];
+
+    private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+    private async Task<HttpResponseMessage> PhotoAsync(HttpMethod method, string key, Guid user, byte[]? photo = null)
+    {
+        using var request = new HttpRequestMessage(method, $"/v1/users/{user}/photo");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        if (photo is not null)
+        {
+            request.Content = new ByteArrayContent(photo);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+        }
+        return await _client.SendAsync(request, Ct);
+    }
+
     [Fact]
     public async Task Users_HaveTheirPhoneWatchAndMacs_AndOthersHaveNoUser()
     {
@@ -225,5 +242,34 @@ public sealed class UsersApiTests(PostgresFixture db) : IClassFixture<PostgresFi
     {
         Assert.Equal(ok, HubEngine.TryCleanUserName(raw, out var clean));
         if (ok) Assert.Equal(name, clean);
+    }
+
+    [Fact]
+    public async Task Photo_IsTheUsersOwnOrAnAdmins_AndEveryoneSeesIt_WithTheirSenderName()
+    {
+        var admin = await AdminAsync("Mom’s iPhone");
+        var member = await MemberAsync(admin.Key, "User’s iPhone Air");
+        var other = await MemberAsync(admin.Key, "Grandma’s iPhone");
+        (await SendAsync(HttpMethod.Put, "/v1/device/clientsettings", member.Key, new { lfSenderName = " User " }))
+            .EnsureSuccessStatusCode();
+        Assert.Null(User(await UsersAsync(admin.Key), member.Id)["photo"]);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await PhotoAsync(HttpMethod.Put, member.Key, member.Id, Jpeg)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PhotoAsync(HttpMethod.Put, member.Key, other.Id, Jpeg)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await PhotoAsync(HttpMethod.Put, admin.Key, other.Id, Jpeg)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PhotoAsync(HttpMethod.Put, member.Key, member.Id, Png)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await PhotoAsync(HttpMethod.Put, admin.Key, Guid.NewGuid(), Jpeg)).StatusCode);
+
+        var seen = User(await UsersAsync(other.Key), member.Id);
+        Assert.NotNull(seen["photo"]);
+        Assert.Equal("User", seen["senderName"]!.GetValue<string>());
+        var photo = await PhotoAsync(HttpMethod.Get, other.Key, member.Id);
+        Assert.Equal(HttpStatusCode.OK, photo.StatusCode);
+        Assert.Equal(Jpeg, await photo.Content.ReadAsByteArrayAsync(Ct));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await PhotoAsync(HttpMethod.Delete, member.Key, member.Id)).StatusCode);
+        Assert.Null(User(await UsersAsync(admin.Key), member.Id)["photo"]);
+        Assert.Equal(HttpStatusCode.NotFound, (await PhotoAsync(HttpMethod.Get, other.Key, member.Id)).StatusCode);
     }
 }
