@@ -246,6 +246,23 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
     }
 
     [Fact]
+    public async Task Changes_WaitsForAChange_ThenAnswersWithIt()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("Linc");
+        var before = (await BodyAsync(await SendAsync(HttpMethod.Get, "/v1/pager/changes", person.Key)))["change"]!
+            .GetValue<long>();
+
+        var waiting = SendAsync(HttpMethod.Get, $"/v1/pager/changes?since={before}&wait=20", person.Key);
+        await Task.Delay(200, Ct);
+        Assert.False(waiting.IsCompleted);
+        await PageAsync(sender.Key, person.Id.ToString(), "dinner");
+
+        var answer = await BodyAsync(await waiting.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        Assert.True(answer["change"]!.GetValue<long>() > before);
+    }
+
+    [Fact]
     public async Task Reply_ToAPageThatIsGone_StillGoes()
     {
         var sender = await PersonAsync("Dad");

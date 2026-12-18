@@ -45,6 +45,9 @@ public sealed record PagerMessageEntry(Guid Id, Guid From, string FromName, Guid
 /// </summary>
 public sealed record PagerReceiptEntry(Guid Person, string Name, long? DeliveredAt, long? ReadAt);
 
+/// <summary>Fork: GET /v1/pager/changes: the patient's last change to Pager.</summary>
+public sealed record PagerChangeResponse(long Change);
+
 /// <summary>Fork: POST /v1/pager/read: pages and replies to the device's person that they read.</summary>
 public sealed record PagerReadRequest(IReadOnlyList<Guid>? Ids);
 
@@ -295,6 +298,36 @@ public static partial class HubApi
                     UnixSeconds(m.CanceledAt),
                     receipts[m.Id].Select(r => new PagerReceiptEntry(r.PersonId, r.PersonName,
                         UnixSeconds(r.DeliveredAt), UnixSeconds(r.ReadAt))).ToList())).ToList()));
+        });
+
+        // Waits, up to `wait` seconds (at most 25), until Pager changes for the patient: a page, reply,
+        // Done, cancel, delivery or read, or a user's name or photo; then answers with the change. An
+        // open chat on a device without the live bundle, as the watch, follows Pager this way: it reads
+        // the conversations again on each change, rather than every few seconds.
+        v1.MapGet("/pager/changes", async (HttpContext ctx, HubStore store, HubEngine engine, long? since, int? wait,
+            CancellationToken ct) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var patient = device.PatientId;
+            if (since is { } known && known == engine.PagerChange(patient) && wait is > 0)
+            {
+                var (changes, subscription) = engine.ListenForPager(patient);
+                using (subscription)
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(Math.Min(wait.Value, 25)));
+                    try
+                    {
+                        while (engine.PagerChange(patient) == known)
+                            await changes.ReadAsync(timeout.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return Results.Ok(new PagerChangeResponse(known));
+                    }
+                }
+            }
+            return Results.Ok(new PagerChangeResponse(engine.PagerChange(patient)));
         });
 
         // A page's delivery receipt: the device that showed it posts back the token its push carried.

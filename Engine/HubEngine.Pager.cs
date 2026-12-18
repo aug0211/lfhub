@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using System.Threading.Channels;
 using System.Text;
 using LFHub.Apns;
 using LFHub.Db;
@@ -448,8 +449,50 @@ public sealed partial class HubEngine
     /// </summary>
     private void PagerChanged(Guid patientId)
     {
-        if (_runtimes.TryGetValue(patientId, out var rt))
-            rt.State.KeepPagerPart(Interlocked.Increment(ref _pagerChanges));
+        var change = NotePagerChange(patientId);
+        if (_runtimes.TryGetValue(patientId, out var rt)) rt.State.KeepPagerPart(change);
+    }
+
+    /// The patient's last change to Pager, and the people on it; 0 before the first since the hub started.
+    private readonly ConcurrentDictionary<Guid, long> _pagerChange = new();
+
+    private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<Guid, Channel<long>>> _pagerListeners = new();
+
+    /// <summary>
+    /// The patient's last change to Pager: a page, reply, Done, cancel, delivery or read, or a user's
+    /// name or photo. It only grows while the hub runs, from 0.
+    /// </summary>
+    public long PagerChange(Guid patientId) => _pagerChange.TryGetValue(patientId, out var change) ? change : 0;
+
+    /// <summary>
+    /// The patient's changes to Pager as they come, for an open chat on a device without the live
+    /// bundle, as the watch. Dispose the subscription when the listener goes away.
+    /// </summary>
+    public (ChannelReader<long> Changes, IDisposable Subscription) ListenForPager(Guid patientId)
+    {
+        var id = Guid.NewGuid();
+        var channel = Channel.CreateBounded<long>(new BoundedChannelOptions(1)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+        });
+        _pagerListeners.GetOrAdd(patientId, _ => new())[id] = channel;
+        return (channel.Reader, new Unsubscribe(() =>
+        {
+            if (_pagerListeners.TryGetValue(patientId, out var listeners)) listeners.TryRemove(id, out _);
+            channel.Writer.TryComplete();
+        }));
+    }
+
+    /// Notes a change to Pager for the patient and tells its listeners; the change.
+    private long NotePagerChange(Guid patientId)
+    {
+        var change = Interlocked.Increment(ref _pagerChanges);
+        _pagerChange[patientId] = change;
+        if (_pagerListeners.TryGetValue(patientId, out var listeners))
+        {
+            foreach (var channel in listeners.Values) channel.Writer.TryWrite(change);
+        }
+        return change;
     }
 
     /// <summary>
