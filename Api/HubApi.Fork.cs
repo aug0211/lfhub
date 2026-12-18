@@ -363,6 +363,8 @@ public static partial class HubApi
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             var patient = device.PatientId;
+            // An app long polls only while it is open on screen: its person's pages go to it then.
+            if (wait is > 0) engine.NoteAppOpen(device.Id, true);
             if (since is { } known && known > 0 && epoch is not null && epoch == engine.BundleEpoch(patient)
                 && known == engine.BundleVersion(patient))
             {
@@ -379,6 +381,8 @@ public static partial class HubApi
                     }
                     catch (OperationCanceledException)
                     {
+                        // The app let the request go, as it does leaving the screen: no longer open.
+                        if (ct.IsCancellationRequested) engine.NoteAppOpen(device.Id, false);
                         return Results.StatusCode(304);
                     }
                 }

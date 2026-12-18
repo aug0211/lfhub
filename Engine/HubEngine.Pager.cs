@@ -630,11 +630,35 @@ public sealed partial class HubEngine
         }
     }
 
+    /// <summary>Fork: when each device's app last held LF Hub's bundle long poll, as an open app does.</summary>
+    private readonly ConcurrentDictionary<Guid, DateTime> _appsOpen = new();
+
+    /// <summary>Fork: how long after its last long poll an app counts as open: one poll's wait, and some.</summary>
+    private static readonly TimeSpan AppOpenFor = TimeSpan.FromSeconds(40);
+
+    /// <summary>
+    /// Fork: the device's app is open, holding LF Hub's bundle long poll; or, <paramref name="open"/>
+    /// false, it let one go, as it does on leaving the screen.
+    /// </summary>
+    public void NoteAppOpen(Guid deviceId, bool open)
+    {
+        if (open) _appsOpen[deviceId] = UtcNow;
+        else _appsOpen.TryRemove(deviceId, out _);
+    }
+
+    private bool AppOpen(Guid deviceId) =>
+        _appsOpen.TryGetValue(deviceId, out var at) && UtcNow - at < AppOpenFor;
+
+    /// <summary>
+    /// A person's page goes to their watch, or their phone without one. With LoopFollow open on the
+    /// phone it goes to the phone, as iOS sends a notification to an iPhone in use rather than its
+    /// watch: the person is looking at the phone, and a page into the chat open there comes in quietly.
+    /// </summary>
     private async Task<bool> PageWatchOrPhoneAsync(Device phone, PagePush page, CancellationToken ct)
     {
         try
         {
-            if (await LinkedWatchAsync(phone) is { Apns: { } watchApns } watch)
+            if (!AppOpen(phone.Id) && await LinkedWatchAsync(phone) is { Apns: { } watchApns } watch)
             {
                 var toWatch = await _apns.SendPageAsync(watchApns, page, watch.CriticalAlerts, ct);
                 await TrackPushAsync(watch.Id, toWatch, PushKind.Device);
