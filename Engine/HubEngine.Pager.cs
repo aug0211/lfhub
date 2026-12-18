@@ -17,7 +17,8 @@ namespace LFHub.Engine;
 /// The hub keeps each page, and each reply to one, for a day (<see cref="MessageLifetime"/>). A page
 /// is open until one of the people it went to marks it done (<see cref="PageDoneAsync"/>): its sender
 /// then gets "User: ✅ Done", as loud as a page, and the page's alert, where the others got it, reads
-/// as done. A reply is never done.
+/// as done. Until then its sender can cancel it (<see cref="PageCancelAsync"/>): the people it went to
+/// get "Dad: 🚫 Canceled", as loud as a page, in its alert's place. A reply is never done.
 /// </para>
 /// </summary>
 public sealed partial class HubEngine
@@ -67,7 +68,31 @@ public sealed partial class HubEngine
 
         /// The person who asked is not one of those it went to.
         NotYours,
+
+        /// Its sender canceled it.
+        Canceled,
     }
+
+    public enum CancelOutcome
+    {
+        /// The page is now canceled.
+        Canceled,
+
+        /// It was canceled already.
+        AlreadyCanceled,
+
+        /// One of the people it went to had marked it done; the message says who.
+        AlreadyDone,
+
+        /// No page with that id, or it is more than a day old, or it is a reply.
+        Unknown,
+
+        /// The person who asked did not send it.
+        NotYours,
+    }
+
+    /// <param name="Message">The page as it stands after; null when it is unknown.</param>
+    public sealed record PageCancel(CancelOutcome Outcome, PagerMessage? Message);
 
     /// <param name="Message">The page as it stands after; null when it is unknown.</param>
     public sealed record PageDone(DoneOutcome Outcome, PagerMessage? Message);
@@ -202,12 +227,19 @@ public sealed partial class HubEngine
         if (PersonOf(caller, devices) is not { } me || page.FromId == me || page.To is { } to && to != me)
             return new PageDone(DoneOutcome.NotYours, page);
         if (page.DoneBy is not null) return new PageDone(DoneOutcome.AlreadyDone, page);
+        if (page.CanceledAt is not null) return new PageDone(DoneOutcome.Canceled, page);
 
         var myName = devices.FirstOrDefault(d => d.Id == me)?.Name ?? caller.Name;
         if (!await _store.PagerMessageDoneAsync(caller.PatientId, id, me, myName, now))
         {
             var current = await StoredMessageAsync(caller.PatientId, id, now);
-            return new PageDone(current is null ? DoneOutcome.Unknown : DoneOutcome.AlreadyDone, current);
+            var outcome = current switch
+            {
+                null => DoneOutcome.Unknown,
+                { CanceledAt: not null } => DoneOutcome.Canceled,
+                _ => DoneOutcome.AlreadyDone,
+            };
+            return new PageDone(outcome, current);
         }
         var done = page with { DoneBy = me, DoneByName = myName, DoneAt = now };
 
@@ -239,6 +271,48 @@ public sealed partial class HubEngine
         _log.LogInformation("Page {Page} done by {Device}; its sender {Reached}", page.Id, caller.Id,
             toSender ? "was told" : "could not be told");
         return new PageDone(DoneOutcome.Done, done);
+    }
+
+    /// <summary>
+    /// Cancels page <paramref name="id"/>, which the person of <paramref name="caller"/> sent, while no one
+    /// has marked it done. The people it went to get "Dad: 🚫 Canceled" as they got the page, as loud, in
+    /// the page's alert's place (the same collapse id), so the page no longer reads as one to act on.
+    /// </summary>
+    public async Task<PageCancel> PageCancelAsync(Device caller, Guid id, CancellationToken ct)
+    {
+        var devices = await _store.DevicesForPatientAsync(caller.PatientId);
+        var now = UtcNow;
+        if (await StoredMessageAsync(caller.PatientId, id, now) is not { Reply: false } page)
+            return new PageCancel(CancelOutcome.Unknown, null);
+        if ((PersonOf(caller, devices) ?? caller.Id) != page.FromId) return new PageCancel(CancelOutcome.NotYours, page);
+        if (page.CanceledAt is not null) return new PageCancel(CancelOutcome.AlreadyCanceled, page);
+        if (page.DoneBy is not null) return new PageCancel(CancelOutcome.AlreadyDone, page);
+        if (!await _store.PagerMessageCancelAsync(caller.PatientId, id, now))
+        {
+            var current = await StoredMessageAsync(caller.PatientId, id, now);
+            var outcome = current switch
+            {
+                null => CancelOutcome.Unknown,
+                { DoneBy: not null } => CancelOutcome.AlreadyDone,
+                _ => CancelOutcome.AlreadyCanceled,
+            };
+            return new PageCancel(outcome, current);
+        }
+
+        var phones = Phones(devices);
+        var people = page.To is { } one
+            ? phones.Where(p => p.Id == one).ToList()
+            : phones.Where(p => p.Id != page.FromId).ToList();
+        var push = new PagePush(page.Id, page.FromId, page.FromName, page.To is null, now, null, page.Text)
+        {
+            Kind = PageKind.Cancel,
+            About = page.Id,
+            HadVoice = page.VoiceMs is not null,
+        };
+        var results = await Task.WhenAll(people.Select(p => PagePersonAsync(p, push, ct)));
+        _log.LogInformation("Page {Page} canceled by {Device}: {Reached} of {Count} told", page.Id, caller.Id,
+            results.Count(r => r), people.Count);
+        return new PageCancel(CancelOutcome.Canceled, page with { CanceledAt = now });
     }
 
     /// <summary>

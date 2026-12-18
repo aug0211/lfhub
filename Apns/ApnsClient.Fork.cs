@@ -49,7 +49,8 @@ public sealed partial class ApnsClient
     /// A reply reads as a page with a message; `lfPage.kind` says "reply" and `lfPage.about` names the
     /// page it answers. A page marked done goes to its sender from the person who did it, "User: ✅ Done",
     /// as loud as a page. Every alert's collapse id is its page's, so a page's update, "✅ Dad: take
-    /// 1 tab", "Done by User", takes the page's place in Notification Center, without a sound.
+    /// 1 tab", "Done by User", takes the page's place in Notification Center, without a sound. A page
+    /// its sender canceled takes the page's place too, "Dad: 🚫 Canceled", as loud as the page.
     /// </summary>
     public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct)
     {
@@ -57,6 +58,7 @@ public sealed partial class ApnsClient
         {
             PageKind.Done => PageAlertText.Done(page.FromName, page.Text, page.HadVoice),
             PageKind.Update => PageAlertText.Update(page.FromName, page.Text, page.DoneByName ?? "someone"),
+            PageKind.Cancel => PageAlertText.Canceled(page.FromName, page.Text, page.HadVoice),
             _ => PageAlertText.Build(page.FromName, page.Text, page.ToAll, page.Voice?.Seconds),
         };
         var alert = new JsonObject { ["title"] = title };
@@ -113,7 +115,7 @@ public sealed partial class ApnsClient
             };
         }
         var payload = new JsonObject { ["aps"] = aps, ["lfPage"] = lfPage };
-        var lifetime = page.Kind == PageKind.Update ? PagePush.UpdateLifetime : PagePushLifetime;
+        var lifetime = page.Kind is PageKind.Update or PageKind.Cancel ? PagePush.UpdateLifetime : PagePushLifetime;
         var headers = new Dictionary<string, string>
         {
             ["apns-expiration"] = _time.GetUtcNow().Add(lifetime).ToUnixTimeSeconds()
@@ -129,6 +131,7 @@ public sealed partial class ApnsClient
         PageKind.Reply => "reply",
         PageKind.Done => "done",
         PageKind.Update => "update",
+        PageKind.Cancel => "cancel",
         _ => null,
     };
 
@@ -185,6 +188,13 @@ public static class PageAlertText
     /// </summary>
     public static (string Title, string? Body) Done(string name, string? text, bool hadVoice) =>
         ($"{name}: ✅ Done", string.IsNullOrEmpty(text) ? (hadVoice ? "Voice message" : "Your page") : text);
+
+    /// <summary>
+    /// A page its sender canceled, to the people it went to, in its alert's place: "Dad: 🚫 Canceled",
+    /// and what was canceled: the page's message, else "Voice message", else "Page".
+    /// </summary>
+    public static (string Title, string? Body) Canceled(string name, string? text, bool hadVoice) =>
+        ($"{name}: 🚫 Canceled", string.IsNullOrEmpty(text) ? (hadVoice ? "Voice message" : "Page") : text);
 
     /// <summary>
     /// A page's alert once it is done: its title after "✅ ", "✅ Dad: take 1 tab", and who did it,

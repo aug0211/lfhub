@@ -36,6 +36,9 @@ public enum PageKind
 
     /// To the people a page went to, in place of its alert, quietly: the page is done.
     Update,
+
+    /// To the people a page went to, in place of its alert, as loud as the page: its sender canceled it.
+    Cancel,
 }
 
 /// <summary>Fork: one page, as each person it goes to gets it.</summary>
@@ -51,8 +54,8 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
     /// A page not delivered within this is not delivered late.
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
 
-    /// An update goes until the page itself is gone from the hub: a device away that long still has
-    /// the page's alert to update when it is back.
+    /// An update, and a cancel, go until the page itself is gone from the hub: a device away that
+    /// long still has the page's alert to update when it is back.
     public static readonly TimeSpan UpdateLifetime = TimeSpan.FromDays(1);
 
     public PageKind Kind { get; init; }
@@ -60,7 +63,7 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
     /// The page a reply answers, or that was marked done.
     public Guid? About { get; init; }
 
-    /// <see cref="PageKind.Done"/>: the page that was done came with a voice message.
+    /// <see cref="PageKind.Done"/>, <see cref="PageKind.Cancel"/>: the page came with a voice message.
     public bool HadVoice { get; init; }
 
     /// <see cref="PageKind.Update"/>: who marked the page done, and their name as this person reads it.

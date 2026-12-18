@@ -37,7 +37,7 @@ internal sealed partial class FakeStore
     public Task AddPagerMessageAsync(PagerMessage message, DateTime keepSince)
     {
         PagerMessages.RemoveAll(m => m.PatientId == message.PatientId && m.SentAt < keepSince);
-        PagerMessages.Add(message with { DoneBy = null, DoneByName = null, DoneAt = null });
+        PagerMessages.Add(message with { DoneBy = null, DoneByName = null, DoneAt = null, CanceledAt = null });
         return Task.CompletedTask;
     }
 
@@ -50,9 +50,21 @@ internal sealed partial class FakeStore
 
     public Task<bool> PagerMessageDoneAsync(Guid patientId, Guid id, Guid by, string byName, DateTime at)
     {
-        var index = PagerMessages.FindIndex(m => m.PatientId == patientId && m.Id == id && !m.Reply && m.DoneBy is null);
+        var index = Open(patientId, id);
         if (index < 0) return Task.FromResult(false);
         PagerMessages[index] = PagerMessages[index] with { DoneBy = by, DoneByName = byName, DoneAt = at };
         return Task.FromResult(true);
     }
+
+    public Task<bool> PagerMessageCancelAsync(Guid patientId, Guid id, DateTime at)
+    {
+        var index = Open(patientId, id);
+        if (index < 0) return Task.FromResult(false);
+        PagerMessages[index] = PagerMessages[index] with { CanceledAt = at };
+        return Task.FromResult(true);
+    }
+
+    /// Fork: where the patient's page <paramref name="id"/> is, while it is neither done nor canceled; -1 otherwise.
+    private int Open(Guid patientId, Guid id) => PagerMessages.FindIndex(m =>
+        m.PatientId == patientId && m.Id == id && !m.Reply && m.DoneBy is null && m.CanceledAt is null);
 }
