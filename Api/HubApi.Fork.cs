@@ -44,6 +44,18 @@ public sealed record MacEntry(Guid Id, Guid? ClaimedBy, string? ClaimedByName);
 
 public sealed record MacListResponse(IEnumerable<MacEntry> Macs);
 
+/// <summary>Fork: GET /v1/users: the patient's users, each with their devices, and the devices no user has.</summary>
+public sealed record UsersResponse(Guid? Me, IEnumerable<UserEntry> Users, IEnumerable<UserDeviceEntry> Others);
+
+/// <summary>Fork: a user, by their phone's id, and their devices: their phone, watch and Macs.</summary>
+public sealed record UserEntry(Guid Id, string Name, bool Me, IEnumerable<UserDeviceEntry> Devices);
+
+/// <summary>Fork: a device of a user, or of no one: "phone", "watch" or "mac".</summary>
+public sealed record UserDeviceEntry(Guid Id, string Kind);
+
+/// <summary>Fork: PUT /v1/users/{id}/name: the user's name; empty goes back to the one from their phone.</summary>
+public sealed record UserNameRequest(string? Name);
+
 /// <summary>Fork: GET /v1/pager/messages: the person who asked, and their pages and replies of the last day.</summary>
 public sealed record PagerMessagesResponse(Guid? Me, IEnumerable<PagerMessageEntry> Messages);
 
@@ -158,6 +170,7 @@ public static partial class HubApi
     private static void MapPager(RouteGroupBuilder v1, TimeProvider time)
     {
         MapMacs(v1);
+        MapUsers(v1, time);
 
         // A page takes a 3 second hold on the watch: a few a minute per device is plenty. Pages with
         // and without a voice clip count together.
@@ -311,13 +324,65 @@ public static partial class HubApi
         at is { } time ? new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)).ToUnixTimeSeconds() : null;
 
     private static IResult UnclaimedMac() =>
-        Results.Problem("claim this Mac from your iPhone first, under Settings → LF Hub → Devices", statusCode: 403);
+        Results.Problem("claim this Mac from your iPhone first, under Settings → LF Hub", statusCode: 403);
 
     /// <summary>
     /// Fork: the patient's Macs and who claimed each (GET /v1/devices/macs), for any device; a phone
     /// claims a Mac for its person (POST /v1/devices/{id}/claim), and the claimer, an admin, or the Mac
     /// itself releases it (DELETE). See <c>HubEngine.MacClaims</c>.
     /// </summary>
+    /// <summary>
+    /// Fork: the patient's users (<c>HubEngine.Users</c>). GET /v1/users lists them, each with their
+    /// devices, and the devices no user has; PUT /v1/users/{id}/name names one, from their own devices
+    /// or an admin's. Pager shows the name everywhere.
+    /// </summary>
+    private static void MapUsers(RouteGroupBuilder v1, TimeProvider time)
+    {
+        var renames = new SlidingWindowLimiter<Guid>(20, TimeSpan.FromMinutes(1), time);
+
+        v1.MapGet("/users", async (HttpContext ctx, HubStore store) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var users = HubEngine.Users(device, await store.DevicesForPatientAsync(device.PatientId));
+            return Results.Ok(new UsersResponse(users.Me, users.Users.Select(UserEntryOf).ToList(),
+                users.Others.Select(UserDeviceEntryOf).ToList()));
+        });
+
+        v1.MapPut("/users/{userId:guid}/name", async (Guid userId, UserNameRequest req, HttpContext ctx,
+            HubStore store, ILogger<HubEngine> log) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!renames.TryTake(device.Id)) return TooManyRequests(ctx, "too many renames");
+            if (!HubEngine.TryCleanUserName(req.Name, out var name))
+            {
+                return Results.Problem($"name: at most {HubEngine.UserNameLimit} characters, on one line",
+                    statusCode: 400);
+            }
+            var devices = await store.DevicesForPatientAsync(device.PatientId);
+            var check = HubEngine.CheckRename(device, userId, devices);
+            if (check == HubEngine.RenameCheck.Unknown) return Results.Problem("unknown user", statusCode: 404);
+            if (check == HubEngine.RenameCheck.NotYours)
+                return Results.Problem("only the user, or an admin, renames a user", statusCode: 403);
+            await store.MergeSettingsAsync(userId,
+                new System.Text.Json.Nodes.JsonObject { [HubEngine.UserNameKey] = name });
+            log.LogInformation("User {User} renamed by {Device}", userId, device.Id);
+            var renamed = HubEngine.Users(device, await store.DevicesForPatientAsync(device.PatientId))
+                .Users.First(u => u.Id == userId);
+            return Results.Ok(UserEntryOf(renamed));
+        });
+    }
+
+    private static UserEntry UserEntryOf(HubEngine.User user) =>
+        new(user.Id, user.Name, user.Me, user.Devices.Select(UserDeviceEntryOf).ToList());
+
+    private static UserDeviceEntry UserDeviceEntryOf(HubEngine.UserDevice device) =>
+        new(device.Id, device.Kind switch
+        {
+            HubEngine.DeviceKind.Watch => "watch",
+            HubEngine.DeviceKind.Mac => "mac",
+            _ => "phone",
+        });
+
     private static void MapMacs(RouteGroupBuilder v1)
     {
         v1.MapGet("/devices/macs", async (HttpContext ctx, HubStore store) =>

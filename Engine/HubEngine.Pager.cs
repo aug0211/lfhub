@@ -105,20 +105,20 @@ public sealed partial class HubEngine
     /// <param name="Messages">The pages that went to or came from them, or to everyone, and the replies to those, and to and from them, oldest first.</param>
     public sealed record PagerConversation(Guid? Me, IReadOnlyList<PagerMessage> Messages);
 
-    /// The patient's people: the phones, each with whether it names a watch.
+    /// The patient's people: the phones, by their users' names, each with whether it names a watch.
     public async Task<List<PagerPerson>> PagerPeopleAsync(Device caller)
     {
         var devices = await _store.DevicesForPatientAsync(caller.PatientId);
         var me = PersonOf(caller, devices);
         var people = new List<PagerPerson>();
         foreach (var phone in Phones(devices))
-            people.Add(new PagerPerson(phone.Id, phone.Name, phone.Id == me, await LinkedWatchAsync(phone) is not null));
+            people.Add(new PagerPerson(phone.Id, UserName(phone), phone.Id == me, await LinkedWatchAsync(phone) is not null));
         return people;
     }
 
     /// <summary>
     /// Pages <paramref name="to"/>, or with null, everyone but the sender. The sender is the person
-    /// of the device that asked (<see cref="PersonOf"/>), named as their phone is on the hub.
+    /// of the device that asked (<see cref="PersonOf"/>), by their user's name (<see cref="UserName"/>).
     /// </summary>
     public Task<PageOutcome> PageAsync(Device sender, Guid? to, CancellationToken ct) =>
         PageAsync(sender, to, null, null, ct);
@@ -174,7 +174,7 @@ public sealed partial class HubEngine
             var answered = await StoredMessageAsync(sender.PatientId, aboutId, at);
             replyTo = answered is null ? null : answered.About ?? answered.Id;
         }
-        var fromName = PageAlertText.ShortName(fromDevice.Name);
+        var fromName = UserName(fromDevice);
         var page = new PagePush(Guid.NewGuid(), fromDevice.Id, fromName, to is null, at, held, text)
         {
             Kind = about is null ? PageKind.Page : PageKind.Reply,
@@ -235,7 +235,7 @@ public sealed partial class HubEngine
         if (page.DoneBy is not null) return new PageDone(DoneOutcome.AlreadyDone, page);
         if (page.CanceledAt is not null) return new PageDone(DoneOutcome.Canceled, page);
 
-        var myName = PageAlertText.ShortName(devices.FirstOrDefault(d => d.Id == me)?.Name ?? caller.Name);
+        var myName = UserName(devices.FirstOrDefault(d => d.Id == me) ?? caller);
         if (!await _store.PagerMessageDoneAsync(caller.PatientId, id, me, myName, now))
         {
             var current = await StoredMessageAsync(caller.PatientId, id, now);
