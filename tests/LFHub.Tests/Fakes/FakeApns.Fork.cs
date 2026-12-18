@@ -33,9 +33,10 @@ internal sealed partial class FakeApns
     /// Fork: answers each page push by its device token; <see cref="Result"/> when unset.
     public Func<string, PushResult>? PageResult { get; set; }
 
+    /// Pages go to several people at once, some after an await, so they are recorded under a lock.
     public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct)
     {
-        Pages.Add((cfg.Token, page, critical));
+        lock (Pages) Pages.Add((cfg.Token, page, critical));
         return Task.FromResult(PageResult?.Invoke(cfg.Token) ?? Result);
     }
 }
