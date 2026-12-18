@@ -93,6 +93,7 @@ public static class HubJson
 [JsonSerializable(typeof(PageResponse))] // Fork: Pager
 [JsonSerializable(typeof(PagerPeopleResponse))] // Fork: Pager
 [JsonSerializable(typeof(PageDoneResponse))] // Fork: Pager
+[JsonSerializable(typeof(PageCancelResponse))] // Fork: Pager
 [JsonSerializable(typeof(PagerMessagesResponse))] // Fork: Pager
 internal sealed partial class HubJsonContext : JsonSerializerContext;
 

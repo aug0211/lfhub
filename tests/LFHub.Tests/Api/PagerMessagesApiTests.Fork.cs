@@ -100,6 +100,9 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
     private Task<HttpResponseMessage> DoneAsync(string key, Guid id) =>
         SendAsync(HttpMethod.Post, $"/v1/pager/done/{id}", key);
 
+    private Task<HttpResponseMessage> CancelAsync(string key, Guid id) =>
+        SendAsync(HttpMethod.Post, $"/v1/pager/cancel/{id}", key);
+
     private static async Task<JsonObject> BodyAsync(HttpResponseMessage response)
     {
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -254,5 +257,71 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         _time.Advance(HubEngine.MessageLifetime);
         Assert.Equal(HttpStatusCode.NotFound, (await DoneAsync(person.Key, id)).StatusCode);
         Assert.Null(Message(await MessagesAsync(sender.Key), id));
+    }
+
+    [Fact]
+    public async Task Cancel_TellsThePersonAsLoudlyAsThePage_InThePagesPlace()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("Linc");
+        var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        var canceled = await BodyAsync(await CancelAsync(sender.Key, id));
+        Assert.True(canceled["canceled"]!.GetValue<bool>());
+        Assert.False(canceled["already"]!.GetValue<bool>());
+        Assert.Equal(_time.GetUtcNow().ToUnixTimeSeconds(), canceled["canceledAt"]!.GetValue<long>());
+
+        var (_, cancel, _) = Assert.Single(_apns.Pages, p => p.Token == person.Token && p.Page.Kind == PageKind.Cancel);
+        Assert.Equal(id, cancel.PageId);
+        Assert.Equal(sender.Id, cancel.FromId);
+        Assert.Equal("take 1 tab", cancel.Text);
+        Assert.DoesNotContain(_apns.Pages, p => p.Token == sender.Token);
+
+        var message = Message(await MessagesAsync(person.Key), id);
+        Assert.NotNull(message);
+        Assert.Equal(_time.GetUtcNow().ToUnixTimeSeconds(), message["canceledAt"]!.GetValue<long>());
+
+        // Canceled, it can be neither done nor canceled again.
+        var done = await BodyAsync(await DoneAsync(person.Key, id));
+        Assert.True(done["canceled"]!.GetValue<bool>());
+        Assert.DoesNotContain(_apns.Pages, p => p.Page.Kind == PageKind.Done && p.Page.About == id);
+        var again = await BodyAsync(await CancelAsync(sender.Key, id));
+        Assert.True(again["already"]!.GetValue<bool>());
+        Assert.Single(_apns.Pages, p => p.Token == person.Token && p.Page.Kind == PageKind.Cancel);
+    }
+
+    [Fact]
+    public async Task Cancel_IsTheSendersAlone_AndNotOnceThePageIsDone()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("Linc");
+        var other = await PersonAsync("Grandma");
+        var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await CancelAsync(person.Key, id)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await CancelAsync(other.Key, id)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await CancelAsync(sender.Key, Guid.NewGuid())).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await DoneAsync(person.Key, id)).StatusCode);
+        var late = await BodyAsync(await CancelAsync(sender.Key, id));
+        Assert.False(late["canceled"]!.GetValue<bool>());
+        Assert.Equal("Linc", late["doneByName"]!.GetValue<string>());
+        Assert.DoesNotContain(_apns.Pages, p => p.Page.Kind == PageKind.Cancel);
+    }
+
+    [Fact]
+    public async Task Cancel_OfAPageToEveryone_ReachesEveryoneItWentTo()
+    {
+        var sender = await PersonAsync("Mom");
+        var first = await PersonAsync("Dad");
+        var second = await PersonAsync("Linc");
+        var id = await PageAsync(sender.Key, "all", "Who can get Linc?");
+
+        Assert.True((await BodyAsync(await CancelAsync(sender.Key, id)))["canceled"]!.GetValue<bool>());
+        Assert.Single(_apns.Pages, p => p.Token == first.Token && p.Page.Kind == PageKind.Cancel);
+        var (_, cancel, _) = Assert.Single(_apns.Pages, p => p.Token == second.Token && p.Page.Kind == PageKind.Cancel);
+        Assert.True(cancel.ToAll);
+        Assert.DoesNotContain(_apns.Pages, p => p.Token == sender.Token);
     }
 }

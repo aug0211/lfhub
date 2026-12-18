@@ -16,7 +16,16 @@ public sealed record PageRequest(string? To, string? Text = null, Guid? About = 
 
 /// <summary>Fork: POST /v1/pager/done/{id}: who marked the page done, and when (Unix seconds).</summary>
 /// <param name="Already">Someone had marked it done before this asked.</param>
-public sealed record PageDoneResponse(bool Already, Guid? DoneBy, string? DoneByName, long? DoneAt);
+/// <param name="Canceled">Its sender had canceled it, so it is not done.</param>
+public sealed record PageDoneResponse(bool Already, Guid? DoneBy, string? DoneByName, long? DoneAt,
+    bool Canceled = false);
+
+/// <summary>
+/// Fork: POST /v1/pager/cancel/{id}: whether the page is canceled, and when (Unix seconds); else who
+/// had marked it done.
+/// </summary>
+/// <param name="Already">It was canceled before this asked.</param>
+public sealed record PageCancelResponse(bool Canceled, bool Already, long? CanceledAt, string? DoneByName);
 
 /// <summary>
 /// Fork: a page or reply of the last day, in GET /v1/pager/messages. Times are Unix seconds.
@@ -24,8 +33,9 @@ public sealed record PageDoneResponse(bool Already, Guid? DoneBy, string? DoneBy
 /// <param name="To">The person it went to; null for everyone.</param>
 /// <param name="About">The page a reply answers.</param>
 /// <param name="VoiceSeconds">The length of its voice message; null for none.</param>
+/// <param name="CanceledAt">When its sender canceled it.</param>
 public sealed record PagerMessageEntry(Guid Id, Guid From, string FromName, Guid? To, Guid? About, bool Reply,
-    string? Text, int? VoiceSeconds, long At, Guid? DoneBy, string? DoneByName, long? DoneAt);
+    string? Text, int? VoiceSeconds, long At, Guid? DoneBy, string? DoneByName, long? DoneAt, long? CanceledAt);
 
 /// <summary>Fork: GET /v1/pager/messages: the person who asked, and their pages and replies of the last day.</summary>
 public sealed record PagerMessagesResponse(Guid? Me, IEnumerable<PagerMessageEntry> Messages);
@@ -133,7 +143,8 @@ public static partial class HubApi
     /// to; POST /v1/pager/page pages one of them, or with "all", everyone but the sender
     /// (<c>HubEngine.PageAsync</c>). POST /v1/pager/voice does the same with a voice clip, which the
     /// people paged fetch at GET /v1/pager/voice/{id} with the token their page carries. POST
-    /// /v1/pager/done/{id} marks a page done (<c>HubEngine.PageDoneAsync</c>); GET /v1/pager/messages
+    /// /v1/pager/done/{id} marks a page done (<c>HubEngine.PageDoneAsync</c>), POST /v1/pager/cancel/{id}
+    /// cancels one (<c>HubEngine.PageCancelAsync</c>); GET /v1/pager/messages
     /// lists the pages and replies of the last day that concern the device's person.
     /// </summary>
     private static void MapPager(RouteGroupBuilder v1, TimeProvider time)
@@ -203,8 +214,28 @@ public static partial class HubApi
                 HubEngine.DoneOutcome.Unknown => Results.Problem("unknown page, or more than a day old",
                     statusCode: 404),
                 HubEngine.DoneOutcome.NotYours => Results.Problem("not a page to you", statusCode: 403),
+                HubEngine.DoneOutcome.Canceled => Results.Ok(new PageDoneResponse(false, null, null, null, true)),
                 _ => Results.Ok(new PageDoneResponse(result.Outcome == HubEngine.DoneOutcome.AlreadyDone,
                     page?.DoneBy, page?.DoneByName, UnixSeconds(page?.DoneAt))),
+            };
+        });
+
+        v1.MapPost("/pager/cancel/{id}", async (string id, HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!dones.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages canceled");
+            if (!Guid.TryParse(id, out var pageId)) return Results.Problem("unknown page", statusCode: 404);
+            var result = await engine.PageCancelAsync(device, pageId, CancellationToken.None);
+            var page = result.Message;
+            return result.Outcome switch
+            {
+                HubEngine.CancelOutcome.Unknown => Results.Problem("unknown page, or more than a day old",
+                    statusCode: 404),
+                HubEngine.CancelOutcome.NotYours => Results.Problem("not a page you sent", statusCode: 403),
+                HubEngine.CancelOutcome.AlreadyDone => Results.Ok(new PageCancelResponse(false, false, null,
+                    page?.DoneByName)),
+                _ => Results.Ok(new PageCancelResponse(true, result.Outcome == HubEngine.CancelOutcome.AlreadyCanceled,
+                    UnixSeconds(page?.CanceledAt), null)),
             };
         });
 
@@ -216,7 +247,8 @@ public static partial class HubApi
             return Results.Ok(new PagerMessagesResponse(conversation.Me, conversation.Messages.Select(m =>
                 new PagerMessageEntry(m.Id, m.FromId, m.FromName, m.To, m.About, m.Reply, m.Text,
                     m.VoiceMs is { } ms ? Math.Max(1, (int)Math.Round(ms / 1000.0, MidpointRounding.AwayFromZero)) : null,
-                    UnixSeconds(m.SentAt) ?? 0, m.DoneBy, m.DoneByName, UnixSeconds(m.DoneAt))).ToList()));
+                    UnixSeconds(m.SentAt) ?? 0, m.DoneBy, m.DoneByName, UnixSeconds(m.DoneAt),
+                    UnixSeconds(m.CanceledAt))).ToList()));
         });
 
         // A voice clip, for a person its page went to. The token the page carried, in the

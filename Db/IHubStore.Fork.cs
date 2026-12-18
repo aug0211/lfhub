@@ -32,14 +32,20 @@ public partial interface IHubStore
 
     /// <summary>
     /// Fork: marks the patient's page <paramref name="id"/> done by <paramref name="by"/>, unless it is a
-    /// reply or done already; true when this marked it.
+    /// reply, or done or canceled already; true when this marked it.
     /// </summary>
     Task<bool> PagerMessageDoneAsync(Guid patientId, Guid id, Guid by, string byName, DateTime at);
+
+    /// <summary>
+    /// Fork: marks the patient's page <paramref name="id"/> canceled, by its sender, unless it is a
+    /// reply, or done or canceled already; true when this marked it.
+    /// </summary>
+    Task<bool> PagerMessageCancelAsync(Guid patientId, Guid id, DateTime at);
 }
 
 /// <summary>
 /// Fork: a Pager page, or a reply to one, as LF Hub keeps it, for a day. A page is open until one
-/// of the people it went to marks it done; a reply is never done.
+/// of the people it went to marks it done, or its sender cancels it; a reply is never done.
 /// </summary>
 /// <param name="FromId">The person who sent it: their phone's device id, or the watch's own with no phone naming it.</param>
 /// <param name="FromName">That device's name on the hub, when it was sent.</param>
@@ -49,12 +55,14 @@ public partial interface IHubStore
 /// <param name="Text">The short message; null for none. Kept sealed, and never logged.</param>
 /// <param name="VoiceMs">The length of the voice message it came with; null for none.</param>
 /// <param name="DoneBy">The person who marked it done; null while it is open.</param>
+/// <param name="CanceledAt">When its sender canceled it; null unless they did.</param>
 public sealed record PagerMessage(Guid Id, Guid PatientId, Guid FromId, string FromName, Guid? To, Guid? About,
     bool Reply, string? Text, int? VoiceMs, DateTime SentAt, Guid? DoneBy = null, string? DoneByName = null,
-    DateTime? DoneAt = null)
+    DateTime? DoneAt = null, DateTime? CanceledAt = null)
 {
     /// Leaves the message out, so one that is logged or printed never shows what it said.
     public override string ToString() =>
         $"PagerMessage {{ Id = {Id}, FromId = {FromId}, To = {To}, About = {About}, Reply = {Reply}, " +
-        $"Text = {(Text is null ? "none" : "given")}, SentAt = {SentAt:O}, DoneBy = {DoneBy} }}";
+        $"Text = {(Text is null ? "none" : "given")}, SentAt = {SentAt:O}, DoneBy = {DoneBy}, " +
+        $"CanceledAt = {CanceledAt:O} }}";
 }

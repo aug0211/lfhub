@@ -195,6 +195,28 @@ public sealed partial class ApnsClientTests
         Assert.Equal("3A3B3C3D-3E3F-4041-4243-444546474849", payload["lfPage"]!["doneBy"]!.GetValue<string>());
         Assert.Equal("Linc", payload["lfPage"]!["doneByName"]!.GetValue<string>());
     }
+
+    /// Fork: a page its sender canceled takes the page's place, as loud as the page, and waits a day
+    /// for a device that is away.
+    [Fact]
+    public async Task CancelPush_TakesThePagesPlaceAsLoudAsAPage()
+    {
+        var cancel = Page(false) with { Text = "take 1 tab", Kind = PageKind.Cancel, About = PageId };
+        Assert.True((await _client.SendPageAsync(Config(), cancel, true, Ct)).Delivered);
+        var request = Assert.Single(_server.Requests);
+        Assert.Equal("lfhub-page-0A0B0C0D-0E0F-1011-1213-141516171819", request.Headers["apns-collapse-id"]);
+        Assert.Equal(Start.AddDays(1).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
+            request.Headers["apns-expiration"]);
+        var payload = JsonNode.Parse(request.Body)!;
+        var aps = payload["aps"]!;
+        Assert.Equal("Dad: 🚫 Canceled", aps["alert"]!["title"]!.GetValue<string>());
+        Assert.Equal("take 1 tab", aps["alert"]!["body"]!.GetValue<string>());
+        Assert.Equal("critical", aps["interruption-level"]!.GetValue<string>());
+        Assert.Equal(1, aps["sound"]!["critical"]!.GetValue<int>());
+        Assert.Equal("lfhub-reply", aps["category"]!.GetValue<string>());
+        Assert.Equal("cancel", payload["lfPage"]!["kind"]!.GetValue<string>());
+        Assert.Equal("0A0B0C0D-0E0F-1011-1213-141516171819", payload["lfPage"]!["id"]!.GetValue<string>());
+    }
 }
 
 /// Fork: the title and body of a page's alert (PageAlertText), which LoopFollow's PagerText mirrors.
@@ -256,6 +278,18 @@ public sealed class PageAlertTextTests
     {
         var alert = PageAlertText.Done("Linc", text, hadVoice);
         Assert.Equal("Linc: ✅ Done", alert.Title);
+        Assert.Equal(body, alert.Body);
+    }
+
+    /// Fork: a page its sender canceled, as the people it went to read it.
+    [Theory]
+    [InlineData("take 1 tab", false, "take 1 tab")]
+    [InlineData(null, true, "Voice message")]
+    [InlineData(null, false, "Page")]
+    public void Canceled_SaysWhoCanceledWhat(string? text, bool hadVoice, string body)
+    {
+        var alert = PageAlertText.Canceled("Dad", text, hadVoice);
+        Assert.Equal("Dad: 🚫 Canceled", alert.Title);
         Assert.Equal(body, alert.Body);
     }
 
