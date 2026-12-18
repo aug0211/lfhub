@@ -16,12 +16,30 @@ public partial interface IApnsClient
     /// Fork: a page from a family member (<c>HubEngine.PageAsync</c>) with the Pager beep, to the
     /// device <paramref name="cfg"/> names: a critical alert, which sounds through silent mode, where
     /// the device allows those, else time sensitive. A page with a voice clip names the clip, for the
-    /// recipient to fetch.
+    /// recipient to fetch. A reply, and a page marked done (to its sender), go the same way; an
+    /// update (<see cref="PageKind.Update"/>) goes quietly, in place of the page's alert.
     /// </summary>
     Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct);
 }
 
+/// <summary>Fork: what a Pager push is.</summary>
+public enum PageKind
+{
+    /// A page: open until one of the people it went to marks it done.
+    Page,
+
+    /// A reply to a page, to whoever the replier answers.
+    Reply,
+
+    /// To the sender of a page: one of the people it went to marked it done. From that person.
+    Done,
+
+    /// To the people a page went to, in place of its alert, quietly: the page is done.
+    Update,
+}
+
 /// <summary>Fork: one page, as each person it goes to gets it.</summary>
+/// <param name="PageId">The page's id; for <see cref="PageKind.Update"/>, the id of the page that is done.</param>
 /// <param name="FromId">The person who paged: their phone's device id, or the watch's own with no phone naming it.</param>
 /// <param name="FromName">That device's name on the hub.</param>
 /// <param name="ToAll">The page went to everyone, not this person alone.</param>
@@ -33,10 +51,27 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
     /// A page not delivered within this is not delivered late.
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
 
+    /// An update goes until the page itself is gone from the hub: a device away that long still has
+    /// the page's alert to update when it is back.
+    public static readonly TimeSpan UpdateLifetime = TimeSpan.FromDays(1);
+
+    public PageKind Kind { get; init; }
+
+    /// The page a reply answers, or that was marked done.
+    public Guid? About { get; init; }
+
+    /// <see cref="PageKind.Done"/>: the page that was done came with a voice message.
+    public bool HadVoice { get; init; }
+
+    /// <see cref="PageKind.Update"/>: who marked the page done, and their name as this person reads it.
+    public Guid? DoneBy { get; init; }
+
+    public string? DoneByName { get; init; }
+
     /// Leaves the message out, so a page that is logged or printed never shows what it said.
     public override string ToString() =>
-        $"PagePush {{ PageId = {PageId}, FromId = {FromId}, ToAll = {ToAll}, At = {At:O}, Voice = {Voice}, " +
-        $"Text = {(Text is null ? "none" : "given")} }}";
+        $"PagePush {{ Kind = {Kind}, PageId = {PageId}, FromId = {FromId}, ToAll = {ToAll}, At = {At:O}, " +
+        $"Voice = {Voice}, Text = {(Text is null ? "none" : "given")}, About = {About}, DoneBy = {DoneBy} }}";
 }
 
 /// <summary>

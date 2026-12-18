@@ -222,6 +222,7 @@ public sealed partial class HubStore : IHubStore
                 }
                 tx.Commit();
             }
+            if (target >= Migrations.Length) MigrateFork(conn); // Fork: the fork's own tables
         }
         finally
         {

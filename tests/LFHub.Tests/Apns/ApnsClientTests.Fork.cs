@@ -126,6 +126,75 @@ public sealed partial class ApnsClientTests
         var page = Page(false) with { Text = "take 1 tab" };
         Assert.DoesNotContain("take 1 tab", page.ToString(), StringComparison.Ordinal);
     }
+
+    private static readonly Guid AboutId = Guid.Parse("3a3b3c3d-3e3f-4041-4243-444546474849");
+
+    /// Fork: a page's alert has the page's collapse id, which the page's update shares.
+    [Fact]
+    public async Task PagePush_HasItsPagesCollapseId()
+    {
+        await PagePayloadAsync(Page(false));
+        Assert.Equal("lfhub-page-0A0B0C0D-0E0F-1011-1213-141516171819",
+            Assert.Single(_server.Requests).Headers["apns-collapse-id"]);
+    }
+
+    /// Fork: a reply reads as a page with a message, names the page it answers, and offers Quick Replies.
+    [Fact]
+    public async Task ReplyPush_NamesThePageItAnswers()
+    {
+        var payload = await PagePayloadAsync(Page(false) with { Text = "On it", Kind = PageKind.Reply, About = AboutId });
+        Assert.Equal("Dad: On it", payload["aps"]!["alert"]!["title"]!.GetValue<string>());
+        Assert.Equal("lfhub-reply", payload["aps"]!["category"]!.GetValue<string>());
+        Assert.Equal("reply", payload["lfPage"]!["kind"]!.GetValue<string>());
+        Assert.Equal("3A3B3C3D-3E3F-4041-4243-444546474849", payload["lfPage"]!["about"]!.GetValue<string>());
+    }
+
+    /// Fork: a page marked done reaches its sender, from the person who did it, as loud as a page.
+    [Fact]
+    public async Task DonePush_IsAsLoudAsAPage()
+    {
+        var done = Page(false) with { FromName = "Linc", Text = "take 1 tab", Kind = PageKind.Done, About = AboutId };
+        Assert.True((await _client.SendPageAsync(Config(), done, true, Ct)).Delivered);
+        var payload = JsonNode.Parse(Assert.Single(_server.Requests).Body)!;
+        var aps = payload["aps"]!;
+        Assert.Equal("Linc: ✅ Done", aps["alert"]!["title"]!.GetValue<string>());
+        Assert.Equal("take 1 tab", aps["alert"]!["body"]!.GetValue<string>());
+        Assert.Equal("critical", aps["interruption-level"]!.GetValue<string>());
+        Assert.Equal(1, aps["sound"]!["critical"]!.GetValue<int>());
+        Assert.Equal("lfhub-reply", aps["category"]!.GetValue<string>());
+        Assert.Equal("done", payload["lfPage"]!["kind"]!.GetValue<string>());
+        Assert.Equal("3A3B3C3D-3E3F-4041-4243-444546474849", payload["lfPage"]!["about"]!.GetValue<string>());
+    }
+
+    /// Fork: a page's update takes the page's place quietly, without buttons, and waits a day for a
+    /// device that is away.
+    [Fact]
+    public async Task UpdatePush_TakesThePagesPlaceQuietly()
+    {
+        var update = Page(false) with
+        {
+            Text = "take 1 tab",
+            Kind = PageKind.Update,
+            About = PageId,
+            DoneBy = AboutId,
+            DoneByName = "Linc",
+        };
+        Assert.True((await _client.SendPageAsync(Config(), update, true, Ct)).Delivered);
+        var request = Assert.Single(_server.Requests);
+        Assert.Equal("lfhub-page-0A0B0C0D-0E0F-1011-1213-141516171819", request.Headers["apns-collapse-id"]);
+        Assert.Equal(Start.AddDays(1).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
+            request.Headers["apns-expiration"]);
+        var payload = JsonNode.Parse(request.Body)!;
+        var aps = payload["aps"]!;
+        Assert.Null(aps["sound"]);
+        Assert.Equal("passive", aps["interruption-level"]!.GetValue<string>());
+        Assert.Equal("lfhub-done", aps["category"]!.GetValue<string>());
+        Assert.Equal("✅ Dad: take 1 tab", aps["alert"]!["title"]!.GetValue<string>());
+        Assert.Equal("Done by Linc", aps["alert"]!["body"]!.GetValue<string>());
+        Assert.Equal("update", payload["lfPage"]!["kind"]!.GetValue<string>());
+        Assert.Equal("3A3B3C3D-3E3F-4041-4243-444546474849", payload["lfPage"]!["doneBy"]!.GetValue<string>());
+        Assert.Equal("Linc", payload["lfPage"]!["doneByName"]!.GetValue<string>());
+    }
 }
 
 /// Fork: the title and body of a page's alert (PageAlertText), which LoopFollow's PagerText mirrors.
@@ -176,5 +245,29 @@ public sealed class PageAlertTextTests
     {
         Assert.True(PageAlertText.TryClean(new string('a', 100), out _));
         Assert.False(PageAlertText.TryClean(new string('a', 101), out _));
+    }
+
+    /// Fork: a page marked done, as its sender reads it: who did it, and what.
+    [Theory]
+    [InlineData("take 1 tab", false, "take 1 tab")]
+    [InlineData(null, true, "Voice message")]
+    [InlineData(null, false, "Your page")]
+    public void Done_SaysWhoDidWhat(string? text, bool hadVoice, string body)
+    {
+        var alert = PageAlertText.Done("Linc", text, hadVoice);
+        Assert.Equal("Linc: ✅ Done", alert.Title);
+        Assert.Equal(body, alert.Body);
+    }
+
+    /// Fork: a page's alert once it is done: a check before the page's own title, and who did it.
+    [Theory]
+    [InlineData("take 1 tab", "✅ Dad: take 1 tab")]
+    [InlineData(null, "✅ Dad paged you")]
+    [InlineData("Take 1 tab and check BG", "✅ Dad: Take 1…")]
+    public void Update_PutsACheckBeforeThePagesTitle(string? text, string title)
+    {
+        var alert = PageAlertText.Update("Dad", text, "Linc");
+        Assert.Equal(title, alert.Title);
+        Assert.Equal("Done by Linc", alert.Body);
     }
 }

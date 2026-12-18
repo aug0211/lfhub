@@ -92,6 +92,8 @@ public static class HubJson
 [JsonSerializable(typeof(PageRequest))] // Fork: Pager
 [JsonSerializable(typeof(PageResponse))] // Fork: Pager
 [JsonSerializable(typeof(PagerPeopleResponse))] // Fork: Pager
+[JsonSerializable(typeof(PageDoneResponse))] // Fork: Pager
+[JsonSerializable(typeof(PagerMessagesResponse))] // Fork: Pager
 internal sealed partial class HubJsonContext : JsonSerializerContext;
 
 /// The alarm engine's state and the hub-disabled alarm ids, stored as System.Text.Json's defaults write them.

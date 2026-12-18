@@ -9,9 +9,26 @@ public sealed record DeviceNameRequest(string? Name);
 
 /// <summary>
 /// Fork: POST /v1/pager/page: "all", or the id of the person to page, and a short message to go with
-/// the page, if any (<see cref="LFHub.Apns.PageAlertText"/>).
+/// the page, if any (<see cref="LFHub.Apns.PageAlertText"/>). With <c>About</c>, the page it answers,
+/// it is a reply, to one person.
 /// </summary>
-public sealed record PageRequest(string? To, string? Text = null);
+public sealed record PageRequest(string? To, string? Text = null, Guid? About = null);
+
+/// <summary>Fork: POST /v1/pager/done/{id}: who marked the page done, and when (Unix seconds).</summary>
+/// <param name="Already">Someone had marked it done before this asked.</param>
+public sealed record PageDoneResponse(bool Already, Guid? DoneBy, string? DoneByName, long? DoneAt);
+
+/// <summary>
+/// Fork: a page or reply of the last day, in GET /v1/pager/messages. Times are Unix seconds.
+/// </summary>
+/// <param name="To">The person it went to; null for everyone.</param>
+/// <param name="About">The page a reply answers.</param>
+/// <param name="VoiceSeconds">The length of its voice message; null for none.</param>
+public sealed record PagerMessageEntry(Guid Id, Guid From, string FromName, Guid? To, Guid? About, bool Reply,
+    string? Text, int? VoiceSeconds, long At, Guid? DoneBy, string? DoneByName, long? DoneAt);
+
+/// <summary>Fork: GET /v1/pager/messages: the person who asked, and their pages and replies of the last day.</summary>
+public sealed record PagerMessagesResponse(Guid? Me, IEnumerable<PagerMessageEntry> Messages);
 
 /// <summary>Fork: how a page went: the people it reached of those it went to.</summary>
 public sealed record PageResponse(int Reached, int People, DateTime At);
@@ -115,7 +132,9 @@ public static partial class HubApi
     /// Fork: Pager, for any device of any role. GET /v1/pager/people lists the people a page can go
     /// to; POST /v1/pager/page pages one of them, or with "all", everyone but the sender
     /// (<c>HubEngine.PageAsync</c>). POST /v1/pager/voice does the same with a voice clip, which the
-    /// people paged fetch at GET /v1/pager/voice/{id} with the token their page carries.
+    /// people paged fetch at GET /v1/pager/voice/{id} with the token their page carries. POST
+    /// /v1/pager/done/{id} marks a page done (<c>HubEngine.PageDoneAsync</c>); GET /v1/pager/messages
+    /// lists the pages and replies of the last day that concern the device's person.
     /// </summary>
     private static void MapPager(RouteGroupBuilder v1, TimeProvider time)
     {
@@ -126,6 +145,9 @@ public static partial class HubApi
         // take no device key: a family's devices fetch a few a minute.
         var clipFetches = new SlidingWindowLimiter<string>(60, TimeSpan.FromMinutes(1), time);
         var allClipFetches = new SlidingWindowLimiter<string>(600, TimeSpan.FromMinutes(1), time);
+        // Marking pages done, and reading the conversations, which Pager does as it opens.
+        var dones = new SlidingWindowLimiter<Guid>(20, TimeSpan.FromMinutes(1), time);
+        var conversations = new SlidingWindowLimiter<Guid>(60, TimeSpan.FromMinutes(1), time);
 
         v1.MapGet("/pager/people", async (HttpContext ctx, HubStore store, HubEngine engine) =>
         {
@@ -141,7 +163,9 @@ public static partial class HubApi
             if (!pages.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages");
             if (!TryPageTarget(req.To, out var to)) return BadPageTarget();
             if (!LFHub.Apns.PageAlertText.TryClean(req.Text, out var text)) return BadPageText();
-            var outcome = await engine.PageAsync(device, to, null, text, CancellationToken.None);
+            if (req.About is not null && to is null)
+                return Results.Problem("to: a reply goes to one person", statusCode: 400);
+            var outcome = await engine.PageAsync(device, to, null, text, req.About, CancellationToken.None);
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
             return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
         });
@@ -165,6 +189,34 @@ public static partial class HubApi
             var outcome = await engine.PageAsync(device, to, clip, text, CancellationToken.None);
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
             return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
+        });
+
+        v1.MapPost("/pager/done/{id}", async (string id, HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!dones.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages marked done");
+            if (!Guid.TryParse(id, out var pageId)) return Results.Problem("unknown page", statusCode: 404);
+            var result = await engine.PageDoneAsync(device, pageId, CancellationToken.None);
+            var page = result.Message;
+            return result.Outcome switch
+            {
+                HubEngine.DoneOutcome.Unknown => Results.Problem("unknown page, or more than a day old",
+                    statusCode: 404),
+                HubEngine.DoneOutcome.NotYours => Results.Problem("not a page to you", statusCode: 403),
+                _ => Results.Ok(new PageDoneResponse(result.Outcome == HubEngine.DoneOutcome.AlreadyDone,
+                    page?.DoneBy, page?.DoneByName, UnixSeconds(page?.DoneAt))),
+            };
+        });
+
+        v1.MapGet("/pager/messages", async (HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!conversations.TryTake(device.Id)) return TooManyRequests(ctx, "too many requests");
+            var conversation = await engine.PagerConversationAsync(device);
+            return Results.Ok(new PagerMessagesResponse(conversation.Me, conversation.Messages.Select(m =>
+                new PagerMessageEntry(m.Id, m.FromId, m.FromName, m.To, m.About, m.Reply, m.Text,
+                    m.VoiceMs is { } ms ? Math.Max(1, (int)Math.Round(ms / 1000.0, MidpointRounding.AwayFromZero)) : null,
+                    UnixSeconds(m.SentAt) ?? 0, m.DoneBy, m.DoneByName, UnixSeconds(m.DoneAt))).ToList()));
         });
 
         // A voice clip, for a person its page went to. The token the page carried, in the
@@ -209,6 +261,10 @@ public static partial class HubApi
         to = id;
         return true;
     }
+
+    /// Fork: a time as Unix seconds; null for none.
+    private static long? UnixSeconds(DateTime? at) =>
+        at is { } time ? new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)).ToUnixTimeSeconds() : null;
 
     private static IResult BadPageTarget() => Results.Problem("to: \"all\" or the id of a person", statusCode: 400);
 
