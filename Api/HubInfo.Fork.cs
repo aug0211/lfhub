@@ -22,7 +22,13 @@ public static partial class HubInfo
     /// </summary>
     public const string Users = "users";
 
+    /// <summary>
+    /// Fork: GET /v1/patient/bundle/changes gives only the bundle's parts that changed since the
+    /// version an app has, and GET /v1/pager/messages waits for a change to Pager.
+    /// </summary>
+    public const string BundleChanges = "bundleChanges";
+
     [SuppressMessage("Performance", "CA1810:Initialize reference type static fields inline",
         Justification = "Adds the fork's features to the list in HubInfo.cs without changing its line.")]
-    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users];
+    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users, BundleChanges];
 }
