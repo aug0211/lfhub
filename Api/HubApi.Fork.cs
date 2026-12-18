@@ -164,7 +164,7 @@ public static partial class HubApi
 
         // A device names itself, as a watch does once it knows whose it is ("Dad's Apple Watch
         // Ultra 3"): one to 64 characters, trimmed, as at joining.
-        v1.MapPut("/device/name", async (DeviceNameRequest req, HttpContext ctx, HubStore store,
+        v1.MapPut("/device/name", async (DeviceNameRequest req, HttpContext ctx, HubStore store, HubEngine engine,
             ILogger<HubEngine> log) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
@@ -175,6 +175,7 @@ public static partial class HubApi
             {
                 await store.RenameDeviceAsync(device.Id, name);
                 log.LogInformation("Device {Device} renamed itself", device.Id);
+                engine.PeopleChanged(device.PatientId);
             }
             return Results.NoContent();
         });
@@ -490,6 +491,31 @@ public static partial class HubApi
             var users = HubEngine.Users(device, await store.DevicesForPatientAsync(device.PatientId), photos);
             return Results.Ok(new UsersResponse(users.Me, users.Users.Select(UserEntryOf).ToList(),
                 users.Others.Select(UserDeviceEntryOf).ToList()));
+        });
+
+        // An admin renames any of the patient's devices, and a device itself, as PUT /v1/device/name:
+        // one to 64 characters, trimmed. Everyone's open apps read the users and devices again at once,
+        // and a user without a name of their own goes by their phone's.
+        v1.MapPut("/devices/{deviceId:guid}/name", async (Guid deviceId, DeviceNameRequest req, HttpContext ctx,
+            HubStore store, HubEngine engine, ILogger<HubEngine> log) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!renames.TryTake(device.Id)) return TooManyRequests(ctx, "too many renames");
+            if (deviceId != device.Id && !device.IsAdmin)
+                return Results.Problem("only an admin renames another device", statusCode: 403);
+            if (string.IsNullOrWhiteSpace(req.Name))
+                return Results.Problem("name: one to 64 characters", statusCode: 400);
+            var devices = await store.DevicesForPatientAsync(device.PatientId);
+            if (devices.FirstOrDefault(d => d.Id == deviceId) is not { } renamed)
+                return Results.Problem("unknown device", statusCode: 404);
+            var name = Clean(req.Name, "Device");
+            if (name != renamed.Name)
+            {
+                await store.RenameDeviceAsync(deviceId, name);
+                log.LogInformation("Device {Device} renamed by {By}", deviceId, device.Id);
+                engine.PeopleChanged(device.PatientId);
+            }
+            return Results.NoContent();
         });
 
         v1.MapPut("/users/{userId:guid}/name", async (Guid userId, UserNameRequest req, HttpContext ctx,
