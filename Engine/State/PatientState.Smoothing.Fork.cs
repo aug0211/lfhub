@@ -1,27 +1,24 @@
-using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace LFHub.Engine.State;
 
 /// <summary>
-/// Fork: while the Trio device smooths its glucose, the hub shows and alarms on what Trio's algorithm
-/// sees, as LoopFollow does: the Live Activity's BG, delta and arrow, the badge, Speak BG and the BG
-/// alarms take the smoothed readings. The hub follows Trio on and off by itself, from Trio's loops:
-/// each loop's BG in Nightscout is the value its algorithm ran on, while the readings stay raw. The
-/// bundle keeps the raw readings; LoopFollow smooths them itself.
+/// Fork: while the Trio device smooths its glucose, the hub takes Trio's smoothed BG, the value Trio
+/// uploads with each loop, in place of the raw reading, as LoopFollow does: the Live Activity's BG,
+/// delta and arrow, the badge, Speak BG and the BG alarms. The hub follows Trio on and off by itself:
+/// while Trio smooths, the two values it uploads for a reading differ. It smooths nothing itself. The
+/// bundle keeps the raw readings; LoopFollow pairs them with Trio's loops itself.
 /// </summary>
 public sealed partial class PatientState
 {
-    /// <summary>Trio's loops of the last 2 hours: when each ran and the BG it ran on.</summary>
+    /// <summary>Trio's loops the hub has read: when each ran and the BG it uploaded.</summary>
     private readonly List<TrioSmoothing.Loop> _loops = [];
 
-    /// <summary>Whether the last 2 hours of loops were read once, as after a restart.</summary>
-    private bool _loopsSeeded;
+    private static readonly TimeSpan LoopsKept = TimeSpan.FromHours(6);
 
     private bool _smoothing;
-    private DateTime _smoothingSince;
 
-    /// <summary>Whether the Trio device smooths its glucose, as its loops show.</summary>
+    /// <summary>Whether the Trio device smooths its glucose, as its uploads show.</summary>
     public bool TrioSmooths
     {
         get
@@ -30,34 +27,17 @@ public sealed partial class PatientState
         }
     }
 
-    /// <summary>Takes the loops of a devicestatus response; the first time, the last 2 hours of them too.</summary>
-    private async Task NoteLoopsAsync(JsonNode? response, CancellationToken ct)
+    /// <summary>Takes the loop of a devicestatus response: Trio's value for a reading shows at once.</summary>
+    private void NoteLoops(JsonNode? response)
     {
-        JsonNode? earlier = null;
-        if (!_loopsSeeded)
-        {
-            _loopsSeeded = true;
-            try
-            {
-                earlier = await GetAsync("devicestatus", "/api/v1/devicestatus.json", new Dictionary<string, string>
-                {
-                    ["find[created_at][$gte]"] = UtcNow().AddHours(-2).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-                    ["find[openaps][$exists]"] = "true",
-                    ["count"] = "60",
-                }, ct);
-            }
-            catch (FetchFailed)
-            {
-                _loopsSeeded = false;
-            }
-        }
         lock (_lock)
         {
-            AddLoops(earlier);
             AddLoops(response);
-            var since = Swift.Unix(UtcNow()) - 2 * 3600;
+            var since = Swift.Unix(UtcNow()) - LoopsKept.TotalSeconds;
             _loops.RemoveAll(l => l.Date < since);
             EvaluateSmoothing();
+            ApplySmoothing(_bg);
+            if (!ReferenceEquals(_bgShown, _bg)) ApplySmoothing(_bgShown);
         }
     }
 
@@ -76,7 +56,7 @@ public sealed partial class PatientState
         }
     }
 
-    /// <summary>Whether Trio smooths now, from its loops and the readings; a change shows at once. Under the lock.</summary>
+    /// <summary>Whether Trio smooths now, from its loops and the readings. Under the lock.</summary>
     private void EvaluateSmoothing()
     {
         bool? smoothing = _status.Device switch
@@ -87,31 +67,38 @@ public sealed partial class PatientState
         };
         if (smoothing is not { } on || on == _smoothing) return;
         _smoothing = on;
-        if (on) _smoothingSince = UtcNow();
-        _log.LogInformation("Trio smoothing is {State}: showing {Shown}", on ? "on" : "off", on ? "smoothed BG" : "the sensor's BG");
-        ApplySmoothing(_bg);
-        ApplySmoothing(_bgShown);
+        _log.LogInformation("Trio smoothing is {State}: showing {Shown}", on ? "on" : "off", on ? "Trio's smoothed BG" : "the raw BG");
     }
 
     /// <summary>
-    /// Gives the readings their smoothed values while Trio smooths: from the day before its smoothing
-    /// went on, which Trio smooths when it goes on. Under the lock.
+    /// Gives the readings Trio's values while it smooths. The newest reading, while Trio has yet to
+    /// loop on it, is left out until it does, or shows raw after <see cref="TrioSmoothing.LoopWait"/>;
+    /// meanwhile devicestatus is read again soon. Under the lock.
     /// </summary>
     private void ApplySmoothing(Bg? bg)
     {
         if (bg is null) return;
+        bg.Waiting = null;
         if (!_smoothing)
         {
-            bg.Smoothed = null;
+            bg.Trio = null;
             return;
         }
-        var from = Swift.Unix(_smoothingSince) - 24 * 3600;
+        var now = UtcNow();
         var points = Points(bg.Readings);
-        var values = TrioSmoothing.SmoothedWithArrows(points);
-        var smoothed = new Dictionary<double, (int Sgv, string? Direction)>();
+        var shown = TrioSmoothing.Shown(points, _loops, Swift.Unix(now));
+        var trio = new Dictionary<double, (int Sgv, string? Direction)?>();
         for (var i = 0; i < points.Count; i++)
-            if (!points[i].IsManual && points[i].Date >= from) smoothed[points[i].Date] = values[i];
-        bg.Smoothed = smoothed;
+            if (!points[i].IsManual) trio[points[i].Date] = shown[i];
+        bg.Trio = trio;
+        bg.Clock = UtcNow;
+        var newest = points.Where(p => !p.IsManual).Select(p => p.Date).DefaultIfEmpty().Max();
+        if (trio.TryGetValue(newest, out var value) && value is null && Swift.Unix(now) - newest < TrioSmoothing.LoopWait)
+        {
+            bg.Waiting = (newest, Swift.FromUnix(newest + TrioSmoothing.LoopWait));
+            var soon = now.AddSeconds(15);
+            if (_due[Endpoint.DeviceStatus] > soon) _due[Endpoint.DeviceStatus] = soon;
+        }
     }
 
     private static List<TrioSmoothing.Point> Points(List<Reading> readings) =>
@@ -119,13 +106,21 @@ public sealed partial class PatientState
 
     private sealed partial record Bg
     {
-        /// <summary>While the Trio device smooths, each sensor reading's smoothed value and arrow, by date.</summary>
-        public Dictionary<double, (int Sgv, string? Direction)>? Smoothed { get; set; }
+        /// <summary>While the Trio device smooths, each sensor reading by date: Trio's value and arrow, or null to leave it out.</summary>
+        public Dictionary<double, (int Sgv, string? Direction)?>? Trio { get; set; }
 
-        /// <summary>A reading as Trio's algorithm sees it.</summary>
-        private Reading Shown(Reading reading) =>
-            Smoothed is { } smoothed && smoothed.TryGetValue(reading.Date, out var value)
-                ? reading with { Sgv = value.Sgv, Direction = value.Direction }
-                : reading;
+        /// <summary>The newest reading while it waits for Trio's loop, and when it shows raw instead.</summary>
+        public (double Date, DateTime Until)? Waiting { get; set; }
+
+        public Func<DateTime>? Clock { get; set; }
+
+        /// <summary>A reading as Trio ran on it; null to leave it out.</summary>
+        private Reading? Shown(Reading reading)
+        {
+            if (Trio is not { } trio || !trio.TryGetValue(reading.Date, out var value)) return reading;
+            if (value is { } v) return reading with { Sgv = v.Sgv, Direction = v.Direction };
+            if (Waiting is { } waiting && waiting.Date == reading.Date && Clock?.Invoke() >= waiting.Until) return reading;
+            return null;
+        }
     }
 }
