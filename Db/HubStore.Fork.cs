@@ -35,6 +35,16 @@ public sealed partial class HubStore
             );
             CREATE INDEX IF NOT EXISTS pager_messages_patient_sent ON lfhub.pager_messages (patient_id, sent_at);
             ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS canceled_at TIMESTAMPTZ;
+            CREATE TABLE IF NOT EXISTS lfhub.pager_receipts (
+                page_id       UUID NOT NULL REFERENCES lfhub.pager_messages(id) ON DELETE CASCADE,
+                person_id     UUID NOT NULL,
+                person_name   TEXT NOT NULL,
+                token_hash    TEXT NOT NULL,
+                delivered_at  TIMESTAMPTZ,
+                read_at       TIMESTAMPTZ,
+                PRIMARY KEY (page_id, person_id)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS pager_receipts_token ON lfhub.pager_receipts (token_hash);
             """, conn);
         cmd.ExecuteNonQuery();
     }
@@ -116,6 +126,68 @@ public sealed partial class HubStore
         cmd.Parameters.AddWithValue("p", patientId);
         cmd.Parameters.AddWithValue("id", id);
         return await cmd.ExecuteNonQueryAsync() == 1;
+    }
+
+    public async Task AddPagerReceiptsAsync(Guid pageId, IReadOnlyList<PagerReceiptToken> receipts)
+    {
+        foreach (var receipt in receipts)
+        {
+            await using var cmd = _ds.CreateCommand(
+                "INSERT INTO lfhub.pager_receipts (page_id, person_id, person_name, token_hash) " +
+                "VALUES (@page, @person, @name, @h) ON CONFLICT DO NOTHING");
+            cmd.Parameters.AddWithValue("page", pageId);
+            cmd.Parameters.AddWithValue("person", receipt.PersonId);
+            cmd.Parameters.AddWithValue("name", receipt.PersonName);
+            cmd.Parameters.AddWithValue("h", receipt.TokenHash);
+            await cmd.ExecuteNonQueryAsync();
+        }
+    }
+
+    public async Task<(bool Known, Guid? PatientId)> PagerDeliveredAsync(string tokenHash, DateTime at)
+    {
+        await using (var cmd = _ds.CreateCommand(
+                         "UPDATE lfhub.pager_receipts r SET delivered_at = @at FROM lfhub.pager_messages m " +
+                         "WHERE r.token_hash = @h AND r.delivered_at IS NULL AND m.id = r.page_id RETURNING m.patient_id"))
+        {
+            cmd.Parameters.AddWithValue("h", tokenHash);
+            cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = at });
+            if (await cmd.ExecuteScalarAsync() is Guid patientId) return (true, patientId);
+        }
+        await using var known = _ds.CreateCommand(
+            "SELECT EXISTS (SELECT 1 FROM lfhub.pager_receipts WHERE token_hash = @h)");
+        known.Parameters.AddWithValue("h", tokenHash);
+        return (await known.ExecuteScalarAsync() is true, null);
+    }
+
+    public async Task<int> PagerReadAsync(Guid patientId, Guid personId, IReadOnlyCollection<Guid> pageIds,
+        DateTime at)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "UPDATE lfhub.pager_receipts r SET read_at = @at, delivered_at = coalesce(r.delivered_at, @at) " +
+            "FROM lfhub.pager_messages m WHERE m.id = r.page_id AND m.patient_id = @p AND r.person_id = @who " +
+            "AND r.read_at IS NULL AND r.page_id = ANY(@ids)");
+        cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = at });
+        cmd.Parameters.AddWithValue("p", patientId);
+        cmd.Parameters.AddWithValue("who", personId);
+        cmd.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = pageIds.ToArray() });
+        return await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<List<PagerReceipt>> PagerReceiptsAsync(Guid patientId, DateTime since)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "SELECT r.page_id, r.person_id, r.person_name, r.delivered_at, r.read_at FROM lfhub.pager_receipts r " +
+            "JOIN lfhub.pager_messages m ON m.id = r.page_id WHERE m.patient_id = @p AND m.sent_at > @since");
+        cmd.Parameters.AddWithValue("p", patientId);
+        cmd.Parameters.Add(new NpgsqlParameter("since", NpgsqlDbType.TimestampTz) { Value = since });
+        await using var r = await cmd.ExecuteReaderAsync();
+        var receipts = new List<PagerReceipt>();
+        while (await r.ReadAsync())
+        {
+            receipts.Add(new PagerReceipt(r.GetGuid(0), r.GetGuid(1), r.GetString(2),
+                r.IsDBNull(3) ? null : r.GetDateTime(3), r.IsDBNull(4) ? null : r.GetDateTime(4)));
+        }
+        return receipts;
     }
 
     /// A page or reply, its message opened; a message that does not open under the current master
