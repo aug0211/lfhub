@@ -19,6 +19,13 @@ public partial interface IHubStore
     Task<bool> ReceiptOutstandingAsync(string tokenHash);
 
     /// <summary>
+    /// Fork: uses a delivery receipt up, as POST /v1/receipt/{token} does, and marks its alarm
+    /// delivered; for a Mac, whose alarms count as delivered once APNs takes them. Null for a receipt
+    /// that is unknown, used or expired.
+    /// </summary>
+    Task<(Guid DeviceId, Guid AlarmId, bool Recorded)?> RedeemReceiptAsync(string tokenHash, DateTime at);
+
+    /// <summary>
     /// Fork: keeps a Pager page or reply, and lets go of the patient's that were sent before
     /// <paramref name="keepSince"/>.
     /// </summary>

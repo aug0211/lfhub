@@ -5,12 +5,15 @@ using LFHub.Db;
 namespace LFHub.Engine;
 
 /// <summary>
-/// Fork: LoopFollow on a Mac. A Mac joins the hub as a device of its own, for Pager alone: the hub
-/// sends it no alarms. It says it is a Mac in its client settings (<see cref="PlatformKey"/>). It is
-/// no one until a person claims it from their iPhone (POST /v1/devices/{id}/claim), which the hub
-/// keeps in the Mac's hub settings (<see cref="ClaimedByKey"/>). Claimed, it is that person's, as their
-/// watch is: it pages as them, sees their conversations, marks their pages done, and shows the pages
-/// that come to them, beside their watch or phone. A Mac no one claimed pages no one.
+/// Fork: LoopFollow on a Mac. A Mac joins the hub as a device of its own. It says it is a Mac in its
+/// client settings (<see cref="PlatformKey"/>). In Hub mode the hub checks its alarms and sends them as
+/// it does a phone's, as notifications, since a Mac has no critical alerts nor system alarms; with no
+/// notification service extension to post their delivery receipts, they count as delivered once APNs
+/// takes them (<see cref="MacAlarmDeliveredAsync"/>). For Pager it is no one until a person claims it
+/// from their iPhone (POST /v1/devices/{id}/claim), which the hub keeps in the Mac's hub settings
+/// (<see cref="ClaimedByKey"/>). Claimed, it is that person's, as their watch is: it pages as them,
+/// sees their conversations, marks their pages done, and shows the pages that come to them, beside
+/// their watch or phone. A Mac no one claimed pages no one.
 /// </summary>
 public sealed partial class HubEngine
 {
@@ -58,6 +61,24 @@ public sealed partial class HubEngine
     /// The Macs the person of <paramref name="phone"/> claimed that take pushes.
     private static List<Device> MacsOf(Device phone, List<Device> devices) =>
         devices.Where(d => IsMac(d) && d.Apns is not null && PersonOf(d, devices) == phone.Id).ToList();
+
+    /// <summary>
+    /// A Mac's alarm push that APNs took counts as delivered: the Mac has no notification service
+    /// extension to post its receipt, and an alarm whose sound does not repeat is otherwise sent again
+    /// each minute until one arrives.
+    /// </summary>
+    private async Task MacAlarmDeliveredAsync(Device device, string receipt, PushResult result)
+    {
+        if (!IsMac(device) || !result.Delivered) return;
+        try
+        {
+            await _store.RedeemReceiptAsync(AlarmReceipts.Hash(receipt), UtcNow);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Marking an alarm delivered to the Mac {Mac} failed: {Message}", device.Id, ex.Message);
+        }
+    }
 
     /// The patient's Macs, each with the person who claimed it.
     public static List<MacClaim> MacClaims(List<Device> devices) =>

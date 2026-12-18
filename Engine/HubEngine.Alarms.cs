@@ -375,6 +375,7 @@ public sealed partial class HubEngine
             alarm.Ring, !alarm.Repeat, receipt, ct);
         await TrackPushAsync(device.Id, result, PushKind.Alarm);
         await MirrorAlarmAsync(device, alarm, receipt, result, ct); // Fork: the watch, if the phone does not confirm it.
+        await MacAlarmDeliveredAsync(device, receipt, result); // Fork: a Mac confirms no receipt.
         if (result.Delivered)
             _log.LogInformation("Alarm {Alarm} delivered to {Device} in {Ms} ms (attempt {Attempt})", alarm.AlarmId,
                 device.Id, result.Ms, result.Attempt);
