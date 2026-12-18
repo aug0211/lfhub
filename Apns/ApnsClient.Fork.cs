@@ -59,6 +59,7 @@ public sealed partial class ApnsClient
             PageKind.Done => PageAlertText.Done(page.FromName, page.Text, page.HadVoice),
             PageKind.Update => PageAlertText.Update(page.FromName, page.Text, page.DoneByName ?? "someone"),
             PageKind.Cancel => PageAlertText.Canceled(page.FromName, page.Text),
+            PageKind.Reaction => PageAlertText.Reaction(page.FromName, page.Text, page.Emoji, page.HadVoice),
             _ => PageAlertText.Build(page.FromName, page.Text, page.ToAll, page.Voice?.Seconds),
         };
         var alert = new JsonObject { ["title"] = title };
@@ -79,6 +80,7 @@ public sealed partial class ApnsClient
             lfPage["doneByName"] = page.DoneByName;
         }
         if (page.Text is { } text) lfPage["text"] = text;
+        if (page.Emoji is { } emoji) lfPage["emoji"] = emoji;
         if (page.Receipt is { } receipt) lfPage["receipt"] = receipt;
         if (page.Voice is { } voice)
         {
@@ -90,7 +92,19 @@ public sealed partial class ApnsClient
             };
         }
         JsonObject aps;
-        if (page.Kind is PageKind.Update or PageKind.Cancel)
+        if (page.Kind == PageKind.Reaction)
+        {
+            // As Messages tells of a tapback: the default sound, never critical nor time sensitive.
+            aps = new JsonObject
+            {
+                ["alert"] = alert,
+                ["sound"] = "default",
+                ["thread-id"] = PageCategory,
+                ["interruption-level"] = "active",
+                ["mutable-content"] = 1,
+            };
+        }
+        else if (page.Kind is PageKind.Update or PageKind.Cancel)
         {
             aps = new JsonObject
             {
@@ -133,6 +147,7 @@ public sealed partial class ApnsClient
         PageKind.Done => "done",
         PageKind.Update => "update",
         PageKind.Cancel => "cancel",
+        PageKind.Reaction => "reaction",
         _ => null,
     };
 
@@ -187,6 +202,26 @@ public static class PageAlertText
     /// A page marked done, to its sender, from the person who did it: "User: ✅ Done", and what was
     /// done: the page's message, else "Voice message", else "Your page".
     /// </summary>
+    /// <summary>
+    /// A tapback, as Messages tells of one: the person, and what they did to the message, "Loved “take 1
+    /// tab”"; "Liked a voice message", "Emphasized your page" without a message.
+    /// </summary>
+    public static (string Title, string? Body) Reaction(string name, string? text, string? emoji, bool hadVoice)
+    {
+        var verb = emoji switch
+        {
+            "❤️" => "Loved",
+            "👍" => "Liked",
+            "👎" => "Disliked",
+            "😂" => "Laughed at",
+            "‼️" => "Emphasized",
+            "❓" => "Questioned",
+            _ => "Reacted to",
+        };
+        var what = string.IsNullOrEmpty(text) ? (hadVoice ? "a voice message" : "a page") : $"“{text}”";
+        return (name, $"{verb} {what}");
+    }
+
     public static (string Title, string? Body) Done(string name, string? text, bool hadVoice) =>
         ($"{name}: ✅ Done", string.IsNullOrEmpty(text) ? (hadVoice ? "Voice message" : "Your page") : text);
 

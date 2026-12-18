@@ -124,6 +124,21 @@ internal sealed partial class FakeStore
             .Where(r => PagerMessages.Any(m => m.Id == r.PageId && m.PatientId == patientId && m.SentAt > since))
             .ToList());
 
+    /// Fork: tapbacks, as lfhub.pager_reactions holds them.
+    public List<PagerReaction> PagerReactions { get; } = [];
+
+    public Task SetPagerReactionAsync(Guid pageId, Guid personId, string personName, string? emoji, DateTime at)
+    {
+        PagerReactions.RemoveAll(r => r.PageId == pageId && r.PersonId == personId);
+        if (emoji is not null) PagerReactions.Add(new PagerReaction(pageId, personId, personName, emoji, at));
+        return Task.CompletedTask;
+    }
+
+    public Task<List<PagerReaction>> PagerReactionsAsync(Guid patientId, DateTime since) =>
+        Task.FromResult(PagerReactions
+            .Where(r => PagerMessages.Any(m => m.Id == r.PageId && m.PatientId == patientId && m.SentAt > since))
+            .ToList());
+
     /// Fork: users' photos, as lfhub.user_photos holds them, by their phone's id.
     public Dictionary<Guid, (byte[] Photo, DateTime At)> UserPhotos { get; } = new();
 

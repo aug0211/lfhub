@@ -281,6 +281,56 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         Assert.NotNull(Message(answer, id));
     }
 
+    private Task<HttpResponseMessage> ReactAsync(string key, Guid id, string? emoji) =>
+        SendAsync(HttpMethod.Post, $"/v1/pager/react/{id}", key, new { emoji });
+
+    [Fact]
+    public async Task Tapback_ShowsOnTheMessage_TellsItsSender_AndComesOff()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("User");
+        var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(person.Key, id, "\u2764")).StatusCode);
+        var reaction = Assert.Single(Message(await MessagesAsync(sender.Key), id)!["reactions"]!.AsArray());
+        Assert.Equal("❤️", reaction!["emoji"]!.GetValue<string>());
+        Assert.Equal(person.Id, reaction["person"]!.GetValue<Guid>());
+        var (_, push, _) = Assert.Single(_apns.Pages, p => p.Page.Kind == PageKind.Reaction);
+        Assert.Single(_apns.Pages, p => p.Token == sender.Token && p.Page.Kind == PageKind.Reaction);
+        Assert.Equal("❤️", push.Emoji);
+        Assert.Equal(id, push.About);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(person.Key, id, null)).StatusCode);
+        Assert.Empty(Message(await MessagesAsync(sender.Key), id)!["reactions"]!.AsArray());
+        Assert.Single(_apns.Pages, p => p.Page.Kind == PageKind.Reaction);
+    }
+
+    [Fact]
+    public async Task Tapback_OnOnesOwn_TellsWhomItWentTo()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("User");
+        var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(sender.Key, id, "‼️")).StatusCode);
+        Assert.Single(_apns.Pages, p => p.Token == person.Token && p.Page.Kind == PageKind.Reaction);
+        Assert.DoesNotContain(_apns.Pages, p => p.Token == sender.Token && p.Page.Kind == PageKind.Reaction);
+    }
+
+    [Fact]
+    public async Task Tapback_IsRefused_ForAnotherEmoji_OrAMessageNotSeen()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("User");
+        var other = await PersonAsync("Grandma");
+        var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await ReactAsync(person.Key, id, "🍕")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReactAsync(other.Key, id, "👍")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await ReactAsync(person.Key, Guid.NewGuid(), "👍")).StatusCode);
+        Assert.DoesNotContain(_apns.Pages, p => p.Page.Kind == PageKind.Reaction);
+    }
+
     [Fact]
     public async Task Reply_ToAPageThatIsGone_StillGoes()
     {

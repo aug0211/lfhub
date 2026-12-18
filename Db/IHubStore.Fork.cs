@@ -71,6 +71,15 @@ public partial interface IHubStore
     /// <summary>Fork: the receipts of the patient's pages and replies sent after <paramref name="since"/>.</summary>
     Task<List<PagerReceipt>> PagerReceiptsAsync(Guid patientId, DateTime since);
 
+    /// <summary>
+    /// Fork: the person's tapback on the page or reply <paramref name="pageId"/>, in place of any they put
+    /// there before; null takes theirs off.
+    /// </summary>
+    Task SetPagerReactionAsync(Guid pageId, Guid personId, string personName, string? emoji, DateTime at);
+
+    /// <summary>Fork: the tapbacks on the patient's pages and replies sent after <paramref name="since"/>.</summary>
+    Task<List<PagerReaction>> PagerReactionsAsync(Guid patientId, DateTime since);
+
     /// <summary>Fork: the user's photo, by their phone's id: a small JPEG, in place of any before.</summary>
     Task SetUserPhotoAsync(Guid personId, byte[] photo, DateTime at);
 
@@ -93,6 +102,9 @@ public sealed record PagerReceiptToken(Guid PersonId, string PersonName, string 
 /// </summary>
 public sealed record PagerReceipt(Guid PageId, Guid PersonId, string PersonName, DateTime? DeliveredAt,
     DateTime? ReadAt);
+
+/// <summary>Fork: a person's tapback on a page or reply, as Messages' are: one each, the latest.</summary>
+public sealed record PagerReaction(Guid PageId, Guid PersonId, string PersonName, string Emoji, DateTime At);
 
 /// <summary>
 /// Fork: a Pager page, or a reply to one, as LF Hub keeps it, for a day. A page is open until one

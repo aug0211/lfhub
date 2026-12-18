@@ -45,6 +45,14 @@ public sealed partial class HubStore
                 PRIMARY KEY (page_id, person_id)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS pager_receipts_token ON lfhub.pager_receipts (token_hash);
+            CREATE TABLE IF NOT EXISTS lfhub.pager_reactions (
+                page_id      UUID NOT NULL REFERENCES lfhub.pager_messages(id) ON DELETE CASCADE,
+                person_id    UUID NOT NULL,
+                person_name  TEXT NOT NULL,
+                emoji        TEXT NOT NULL,
+                reacted_at   TIMESTAMPTZ NOT NULL,
+                PRIMARY KEY (page_id, person_id)
+            );
             CREATE TABLE IF NOT EXISTS lfhub.user_photos (
                 person_id   UUID PRIMARY KEY REFERENCES lfhub.devices(id) ON DELETE CASCADE,
                 photo       BYTEA NOT NULL,
@@ -215,6 +223,39 @@ public sealed partial class HubStore
         cmd.Parameters.AddWithValue("who", personId);
         cmd.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = pageIds.ToArray() });
         return await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task SetPagerReactionAsync(Guid pageId, Guid personId, string personName, string? emoji,
+        DateTime at)
+    {
+        await using var cmd = _ds.CreateCommand(emoji is null
+            ? "DELETE FROM lfhub.pager_reactions WHERE page_id = @page AND person_id = @person"
+            : "INSERT INTO lfhub.pager_reactions (page_id, person_id, person_name, emoji, reacted_at) " +
+              "VALUES (@page, @person, @name, @emoji, @at) ON CONFLICT (page_id, person_id) DO UPDATE SET " +
+              "person_name = excluded.person_name, emoji = excluded.emoji, reacted_at = excluded.reacted_at");
+        cmd.Parameters.AddWithValue("page", pageId);
+        cmd.Parameters.AddWithValue("person", personId);
+        if (emoji is not null)
+        {
+            cmd.Parameters.AddWithValue("name", personName);
+            cmd.Parameters.AddWithValue("emoji", emoji);
+            cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = at });
+        }
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<List<PagerReaction>> PagerReactionsAsync(Guid patientId, DateTime since)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "SELECT r.page_id, r.person_id, r.person_name, r.emoji, r.reacted_at FROM lfhub.pager_reactions r " +
+            "JOIN lfhub.pager_messages m ON m.id = r.page_id WHERE m.patient_id = @p AND m.sent_at > @since");
+        cmd.Parameters.AddWithValue("p", patientId);
+        cmd.Parameters.Add(new NpgsqlParameter("since", NpgsqlDbType.TimestampTz) { Value = since });
+        await using var r = await cmd.ExecuteReaderAsync();
+        var reactions = new List<PagerReaction>();
+        while (await r.ReadAsync())
+            reactions.Add(new PagerReaction(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetString(3), r.GetDateTime(4)));
+        return reactions;
     }
 
     public async Task<List<PagerReceipt>> PagerReceiptsAsync(Guid patientId, DateTime since)

@@ -39,6 +39,12 @@ public enum PageKind
 
     /// To the people a page went to, in place of its alert, quietly: its sender canceled it.
     Cancel,
+
+    /// <summary>
+    /// A tapback on a message, as in Messages: to whoever sent it, or, on one's own, to whom it went.
+    /// A normal alert, never as loud as a page.
+    /// </summary>
+    Reaction,
 }
 
 /// <summary>Fork: one page, as each person it goes to gets it.</summary>
@@ -76,6 +82,9 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
     public Guid? DoneBy { get; init; }
 
     public string? DoneByName { get; init; }
+
+    /// <see cref="PageKind.Reaction"/>: the tapback, one of <c>HubEngine.Tapbacks</c>.
+    public string? Emoji { get; init; }
 
     /// Leaves the message out, so a page that is logged or printed never shows what it said.
     public override string ToString() =>

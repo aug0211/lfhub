@@ -37,7 +37,13 @@ public sealed record PageCancelResponse(bool Canceled, bool Already, long? Cance
 /// <param name="Receipts">How it went for each person it went to.</param>
 public sealed record PagerMessageEntry(Guid Id, Guid From, string FromName, Guid? To, Guid? About, bool Reply,
     string? Text, int? VoiceSeconds, long At, Guid? DoneBy, string? DoneByName, long? DoneAt, long? CanceledAt,
-    IEnumerable<PagerReceiptEntry>? Receipts = null);
+    IEnumerable<PagerReceiptEntry>? Receipts = null, IEnumerable<PagerReactionEntry>? Reactions = null);
+
+/// <summary>Fork: a person's tapback on a page or reply, and when (Unix seconds).</summary>
+public sealed record PagerReactionEntry(Guid Person, string Name, string Emoji, long At);
+
+/// <summary>Fork: POST /v1/pager/react/{id}: a tapback, one of Messages' six; null takes the person's off.</summary>
+public sealed record PagerReactRequest(string? Emoji);
 
 /// <summary>
 /// Fork: how a page or reply went for one person it went to: when one of their devices got it, and when
@@ -202,6 +208,8 @@ public static partial class HubApi
         var conversations = new SlidingWindowLimiter<Guid>(60, TimeSpan.FromMinutes(1), time);
         // Pages marked read, as alerts open and conversations show them.
         var reads = new SlidingWindowLimiter<Guid>(60, TimeSpan.FromMinutes(1), time);
+        // Tapbacks, put on and taken off.
+        var reactions = new SlidingWindowLimiter<Guid>(30, TimeSpan.FromMinutes(1), time);
 
         v1.MapGet("/pager/people", async (HttpContext ctx, HubStore store, HubEngine engine) =>
         {
@@ -267,6 +275,26 @@ public static partial class HubApi
             };
         });
 
+        // A tapback on a page or reply the device's person can see, as in Messages; {"emoji": null}
+        // takes theirs off.
+        v1.MapPost("/pager/react/{id}", async (string id, PagerReactRequest req, HttpContext ctx, HubStore store,
+            HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!reactions.TryTake(device.Id)) return TooManyRequests(ctx, "too many tapbacks");
+            if (!Guid.TryParse(id, out var pageId)) return Results.Problem("unknown message", statusCode: 404);
+            string? emoji = null;
+            if (req.Emoji is { } raw && (emoji = HubEngine.Tapback(raw)) is null)
+                return Results.Problem("emoji: not a tapback", statusCode: 400);
+            return await engine.ReactAsync(device, pageId, emoji, CancellationToken.None) switch
+            {
+                HubEngine.ReactOutcome.Unknown => Results.Problem("unknown message, or more than a day old",
+                    statusCode: 404),
+                HubEngine.ReactOutcome.NotYours => Results.Problem("not a message you can see", statusCode: 403),
+                _ => Results.NoContent(),
+            };
+        });
+
         v1.MapPost("/pager/cancel/{id}", async (string id, HttpContext ctx, HubStore store, HubEngine engine) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
@@ -300,13 +328,16 @@ public static partial class HubApi
             var change = engine.PagerChange(device.PatientId);
             var conversation = await engine.PagerConversationAsync(device);
             var receipts = (conversation.Receipts ?? []).ToLookup(r => r.PageId);
+            var tapbacks = (conversation.Reactions ?? []).ToLookup(r => r.PageId);
             return Results.Ok(new PagerMessagesResponse(conversation.Me, conversation.Messages.Select(m =>
                 new PagerMessageEntry(m.Id, m.FromId, m.FromName, m.To, m.About, m.Reply, m.Text,
                     m.VoiceMs is { } ms ? Math.Max(1, (int)Math.Round(ms / 1000.0, MidpointRounding.AwayFromZero)) : null,
                     UnixSeconds(m.SentAt) ?? 0, m.DoneBy, m.DoneByName, UnixSeconds(m.DoneAt),
                     UnixSeconds(m.CanceledAt),
                     receipts[m.Id].Select(r => new PagerReceiptEntry(r.PersonId, r.PersonName,
-                        UnixSeconds(r.DeliveredAt), UnixSeconds(r.ReadAt))).ToList())).ToList(), change));
+                        UnixSeconds(r.DeliveredAt), UnixSeconds(r.ReadAt))).ToList(),
+                    tapbacks[m.Id].Select(r => new PagerReactionEntry(r.PersonId, r.PersonName, r.Emoji,
+                        UnixSeconds(r.At) ?? 0)).ToList())).ToList(), change));
         });
 
         // Waits, up to `wait` seconds (at most 25), until Pager changes for the patient: a page, reply,
