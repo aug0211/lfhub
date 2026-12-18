@@ -379,6 +379,7 @@ public sealed partial class HubEngine : BackgroundService
             var patientId = p.Id;
             rt.State.BundleChanged += () => PublishBundle(patientId, rt.State.BundleVersion);
             _runtimes[p.Id] = rt;
+            rt.StartProbe(patientId, () => _kicks.Writer.TryWrite(new KickRequest(patientId, true))); // Fork
             if (rt.Stream is { } stream) await stream.StartAsync();
         }
     }
@@ -767,8 +768,18 @@ public sealed partial class HubEngine : BackgroundService
 
         public bool IsHealthy(TimeSpan grace) => Stream is null || _health.IsHealthy(_engine.UtcNow, grace);
 
+        private (CancellationTokenSource Stop, Task Loop)? _probe; // Fork
+
+        /// <summary>
+        /// Fork: while a reading is due, asks Nightscout for it (HubEngine.Probe.Fork.cs);
+        /// <paramref name="uploaded"/> runs when it has one. Started once the runtime is in use.
+        /// </summary>
+        public void StartProbe(Guid patientId, Action uploaded) =>
+            _probe ??= _engine.StartProbe(patientId, State, uploaded);
+
         public async ValueTask DisposeAsync()
         {
+            await StopProbeAsync(_probe); // Fork
             if (Stream is { } stream) await stream.DisposeAsync();
             State.Dispose();
         }
