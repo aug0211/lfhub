@@ -70,6 +70,18 @@ public partial interface IHubStore
 
     /// <summary>Fork: the receipts of the patient's pages and replies sent after <paramref name="since"/>.</summary>
     Task<List<PagerReceipt>> PagerReceiptsAsync(Guid patientId, DateTime since);
+
+    /// <summary>Fork: the user's photo, by their phone's id: a small JPEG, in place of any before.</summary>
+    Task SetUserPhotoAsync(Guid personId, byte[] photo, DateTime at);
+
+    /// <summary>Fork: removes the user's photo; true when they had one.</summary>
+    Task<bool> DeleteUserPhotoAsync(Guid personId);
+
+    /// <summary>Fork: the user's photo and when it was set; null for none.</summary>
+    Task<(byte[] Photo, DateTime At)?> UserPhotoAsync(Guid personId);
+
+    /// <summary>Fork: when each of the patient's users with a photo set it, by their phone's id.</summary>
+    Task<Dictionary<Guid, DateTime>> UserPhotoTimesAsync(Guid patientId);
 }
 
 /// <summary>Fork: a receipt to keep for a person a page goes to: the hash of the token its push carries.</summary>

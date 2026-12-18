@@ -45,6 +45,11 @@ public sealed partial class HubStore
                 PRIMARY KEY (page_id, person_id)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS pager_receipts_token ON lfhub.pager_receipts (token_hash);
+            CREATE TABLE IF NOT EXISTS lfhub.user_photos (
+                person_id   UUID PRIMARY KEY REFERENCES lfhub.devices(id) ON DELETE CASCADE,
+                photo       BYTEA NOT NULL,
+                updated_at  TIMESTAMPTZ NOT NULL
+            );
             """, conn);
         cmd.ExecuteNonQuery();
     }
@@ -126,6 +131,45 @@ public sealed partial class HubStore
         cmd.Parameters.AddWithValue("p", patientId);
         cmd.Parameters.AddWithValue("id", id);
         return await cmd.ExecuteNonQueryAsync() == 1;
+    }
+
+    public async Task SetUserPhotoAsync(Guid personId, byte[] photo, DateTime at)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "INSERT INTO lfhub.user_photos (person_id, photo, updated_at) VALUES (@id, @photo, @at) " +
+            "ON CONFLICT (person_id) DO UPDATE SET photo = excluded.photo, updated_at = excluded.updated_at");
+        cmd.Parameters.AddWithValue("id", personId);
+        cmd.Parameters.Add(new NpgsqlParameter("photo", NpgsqlDbType.Bytea) { Value = photo });
+        cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = at });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<bool> DeleteUserPhotoAsync(Guid personId)
+    {
+        await using var cmd = _ds.CreateCommand("DELETE FROM lfhub.user_photos WHERE person_id = @id");
+        cmd.Parameters.AddWithValue("id", personId);
+        return await cmd.ExecuteNonQueryAsync() > 0;
+    }
+
+    public async Task<(byte[] Photo, DateTime At)?> UserPhotoAsync(Guid personId)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "SELECT photo, updated_at FROM lfhub.user_photos WHERE person_id = @id");
+        cmd.Parameters.AddWithValue("id", personId);
+        await using var r = await cmd.ExecuteReaderAsync();
+        return await r.ReadAsync() ? ((byte[])r[0], r.GetDateTime(1)) : null;
+    }
+
+    public async Task<Dictionary<Guid, DateTime>> UserPhotoTimesAsync(Guid patientId)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "SELECT p.person_id, p.updated_at FROM lfhub.user_photos p " +
+            "JOIN lfhub.devices d ON d.id = p.person_id WHERE d.patient_id = @p");
+        cmd.Parameters.AddWithValue("p", patientId);
+        await using var r = await cmd.ExecuteReaderAsync();
+        var times = new Dictionary<Guid, DateTime>();
+        while (await r.ReadAsync()) times[r.GetGuid(0)] = r.GetDateTime(1);
+        return times;
     }
 
     public async Task AddPagerReceiptsAsync(Guid pageId, IReadOnlyList<PagerReceiptToken> receipts)
