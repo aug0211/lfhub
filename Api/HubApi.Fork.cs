@@ -590,6 +590,17 @@ public static partial class HubApi
         new(user.Id, user.Name, user.Me, user.Devices.Select(UserDeviceEntryOf).ToList(), UnixSeconds(user.PhotoAt),
             user.SenderName);
 
+    /// <summary>
+    /// Fork: with the setting LFHUB_STATUS_REQUIRES_KEY "true", GET and HEAD /status answer only the
+    /// holder of LFHUB_STATUS_KEY, and 401 anyone else, so a monitor that should no longer check the hub
+    /// learns nothing from it, and its owner sees it fail. Unset, /status answers everyone, as upstream;
+    /// /livez and /healthz answer everyone either way.
+    /// </summary>
+    private static bool StatusRefused(HttpContext ctx, string? statusKey) =>
+        string.Equals(ctx.RequestServices.GetService<IConfiguration>()?["LFHUB_STATUS_REQUIRES_KEY"], "true",
+            StringComparison.OrdinalIgnoreCase)
+        && (statusKey is null || !FixedEquals(ctx.Request.Query["key"], statusKey));
+
     /// Fork: waits up to <paramref name="wait"/> seconds (at most 25) while Pager's last change for the
     /// patient is still <paramref name="since"/>; whether it changed.
     private static async Task<bool> WaitForPagerAsync(HubEngine engine, Guid patientId, long since, int wait,
