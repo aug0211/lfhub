@@ -12,7 +12,7 @@ public class BundleChangesTests
 {
     private static readonly HttpClient Http = new();
 
-    private static PatientState NewState() => new(Http, null, null, null, NullLogger.Instance);
+    private static PatientState NewState() => new(Http, "https://ns.example.org", null, NullLogger.Instance);
 
     private static JsonObject Parts(JsonObject bundle) => bundle["parts"]!.AsObject();
 
