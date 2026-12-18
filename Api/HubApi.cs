@@ -72,11 +72,11 @@ public static partial class HubApi
             await next(ctx);
         });
 
-        app.MapGet("/healthz", () => Results.Text("ok\n"));
+        app.MapMethods("/healthz", ["GET", "HEAD"], () => Results.Text("ok\n")); // Fork: HEAD too, as uptime monitors ask
 
         // Liveness: the database answers and the engine loop is ticking. A Nightscout
         // outage does not fail it, since restarting the hub would not help.
-        app.MapGet("/livez", async (HubStore store, HubEngine engine) =>
+        app.MapMethods("/livez", ["GET", "HEAD"], async (HubStore store, HubEngine engine) => // Fork: HEAD too, as uptime monitors ask
         {
             try
             {
