@@ -209,4 +209,30 @@ public sealed class MacClaimApiTests(PostgresFixture db) : IClassFixture<Postgre
         Assert.Equal(HttpStatusCode.NoContent, (await ReleaseAsync(mac.Key, mac.Id)).StatusCode);
         Assert.Null((await MacAsync(dad.Key, mac.Id))["claimedBy"]);
     }
+
+    [Fact]
+    public async Task Mac_AsAUserOfItsOwn_PagesAndIsPagedApartFromWhoClaimedIt()
+    {
+        var dad = await PersonAsync("Dad’s iPhone");
+        var mac = await PersonAsync("Dad’s MacBook Pro", mac: true);
+        Assert.Equal(HttpStatusCode.OK, (await ClaimAsync(dad.Key, mac.Id)).StatusCode);
+
+        var own = await BodyAsync(await SendAsync(HttpMethod.Post, $"/v1/devices/{mac.Id}/claim?ownUser=true", mac.Key));
+        Assert.Equal(mac.Id, own["claimedBy"]!.GetValue<Guid>());
+        Assert.Equal("Test", own["claimedByName"]!.GetValue<string>());
+        var people = (await BodyAsync(await SendAsync(HttpMethod.Get, "/v1/pager/people", dad.Key)))["people"]!.AsArray();
+        Assert.Equal("Test", people.Single(p => p!["id"]!.GetValue<Guid>() == mac.Id)!["name"]!.GetValue<string>());
+
+        await PageAsync(dad.Key, mac.Id.ToString(), "ping");
+        Assert.Single(_apns.Pages, p => p.Token == mac.Token);
+        Assert.DoesNotContain(_apns.Pages, p => p.Token == dad.Token);
+
+        await PageAsync(mac.Key, dad.Id.ToString(), "pong");
+        var (_, pong, _) = Assert.Single(_apns.Pages, p => p.Token == dad.Token);
+        Assert.Equal(mac.Id, pong.FromId);
+        Assert.Equal("Test", pong.FromName);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await ReleaseAsync(mac.Key, mac.Id)).StatusCode);
+        Assert.Null((await MacAsync(dad.Key, mac.Id))["claimedBy"]);
+    }
 }
