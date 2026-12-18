@@ -196,10 +196,10 @@ public sealed partial class ApnsClientTests
         Assert.Equal("User", payload["lfPage"]!["doneByName"]!.GetValue<string>());
     }
 
-    /// Fork: a page its sender canceled takes the page's place, as loud as the page, and waits a day
-    /// for a device that is away.
+    /// Fork: a page its sender canceled takes the page's place quietly, without buttons, and waits a
+    /// day for a device that is away.
     [Fact]
-    public async Task CancelPush_TakesThePagesPlaceAsLoudAsAPage()
+    public async Task CancelPush_TakesThePagesPlaceQuietly()
     {
         var cancel = Page(false) with { Text = "take 1 tab", Kind = PageKind.Cancel, About = PageId };
         Assert.True((await _client.SendPageAsync(Config(), cancel, true, Ct)).Delivered);
@@ -209,11 +209,11 @@ public sealed partial class ApnsClientTests
             request.Headers["apns-expiration"]);
         var payload = JsonNode.Parse(request.Body)!;
         var aps = payload["aps"]!;
-        Assert.Equal("Dad: 🚫 Canceled", aps["alert"]!["title"]!.GetValue<string>());
-        Assert.Equal("take 1 tab", aps["alert"]!["body"]!.GetValue<string>());
-        Assert.Equal("critical", aps["interruption-level"]!.GetValue<string>());
-        Assert.Equal(1, aps["sound"]!["critical"]!.GetValue<int>());
-        Assert.Equal("lfhub-reply", aps["category"]!.GetValue<string>());
+        Assert.Equal("🚫 Dad: take 1 tab", aps["alert"]!["title"]!.GetValue<string>());
+        Assert.Equal("Canceled", aps["alert"]!["body"]!.GetValue<string>());
+        Assert.Null(aps["sound"]);
+        Assert.Equal("passive", aps["interruption-level"]!.GetValue<string>());
+        Assert.Equal("lfhub-done", aps["category"]!.GetValue<string>());
         Assert.Equal("cancel", payload["lfPage"]!["kind"]!.GetValue<string>());
         Assert.Equal("0A0B0C0D-0E0F-1011-1213-141516171819", payload["lfPage"]!["id"]!.GetValue<string>());
     }
@@ -281,16 +281,16 @@ public sealed class PageAlertTextTests
         Assert.Equal(body, alert.Body);
     }
 
-    /// Fork: a page its sender canceled, as the people it went to read it.
+    /// Fork: a page its sender canceled, as its alert reads once canceled.
     [Theory]
-    [InlineData("take 1 tab", false, "take 1 tab")]
-    [InlineData(null, true, "Voice message")]
-    [InlineData(null, false, "Page")]
-    public void Canceled_SaysWhoCanceledWhat(string? text, bool hadVoice, string body)
+    [InlineData("take 1 tab", "🚫 Dad: take 1 tab")]
+    [InlineData(null, "🚫 Dad paged you")]
+    [InlineData("Take 1 tab and check BG", "🚫 Dad: Take 1…")]
+    public void Canceled_PutsANoSignBeforeThePagesTitle(string? text, string title)
     {
-        var alert = PageAlertText.Canceled("Dad", text, hadVoice);
-        Assert.Equal("Dad: 🚫 Canceled", alert.Title);
-        Assert.Equal(body, alert.Body);
+        var alert = PageAlertText.Canceled("Dad", text);
+        Assert.Equal(title, alert.Title);
+        Assert.Equal("Canceled", alert.Body);
     }
 
     /// Fork: a page's alert once it is done: a check before the page's own title, and who did it.

@@ -49,8 +49,8 @@ public sealed partial class ApnsClient
     /// A reply reads as a page with a message; `lfPage.kind` says "reply" and `lfPage.about` names the
     /// page it answers. A page marked done goes to its sender from the person who did it, "User: ✅ Done",
     /// as loud as a page. Every alert's collapse id is its page's, so a page's update, "✅ Dad: take
-    /// 1 tab", "Done by User", takes the page's place in Notification Center, without a sound. A page
-    /// its sender canceled takes the page's place too, "Dad: 🚫 Canceled", as loud as the page.
+    /// 1 tab", "Done by User", takes the page's place in Notification Center, without a sound, and so
+    /// does a page its sender canceled: "🚫 Dad: take 1 tab", "Canceled".
     /// </summary>
     public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct)
     {
@@ -58,7 +58,7 @@ public sealed partial class ApnsClient
         {
             PageKind.Done => PageAlertText.Done(page.FromName, page.Text, page.HadVoice),
             PageKind.Update => PageAlertText.Update(page.FromName, page.Text, page.DoneByName ?? "someone"),
-            PageKind.Cancel => PageAlertText.Canceled(page.FromName, page.Text, page.HadVoice),
+            PageKind.Cancel => PageAlertText.Canceled(page.FromName, page.Text),
             _ => PageAlertText.Build(page.FromName, page.Text, page.ToAll, page.Voice?.Seconds),
         };
         var alert = new JsonObject { ["title"] = title };
@@ -89,7 +89,7 @@ public sealed partial class ApnsClient
             };
         }
         JsonObject aps;
-        if (page.Kind == PageKind.Update)
+        if (page.Kind is PageKind.Update or PageKind.Cancel)
         {
             aps = new JsonObject
             {
@@ -190,11 +190,11 @@ public static class PageAlertText
         ($"{name}: ✅ Done", string.IsNullOrEmpty(text) ? (hadVoice ? "Voice message" : "Your page") : text);
 
     /// <summary>
-    /// A page its sender canceled, to the people it went to, in its alert's place: "Dad: 🚫 Canceled",
-    /// and what was canceled: the page's message, else "Voice message", else "Page".
+    /// A page its sender canceled, in its alert's place, quietly: its title after "🚫 ", "🚫 Dad: take 1
+    /// tab", and "Canceled".
     /// </summary>
-    public static (string Title, string? Body) Canceled(string name, string? text, bool hadVoice) =>
-        ($"{name}: 🚫 Canceled", string.IsNullOrEmpty(text) ? (hadVoice ? "Voice message" : "Page") : text);
+    public static (string Title, string? Body) Canceled(string name, string? text) =>
+        ($"🚫 {Build(name, text, false, null).Title}", "Canceled");
 
     /// <summary>
     /// A page's alert once it is done: its title after "✅ ", "✅ Dad: take 1 tab", and who did it,

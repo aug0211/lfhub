@@ -17,7 +17,7 @@ public partial interface IApnsClient
     /// device <paramref name="cfg"/> names: a critical alert, which sounds through silent mode, where
     /// the device allows those, else time sensitive. A page with a voice clip names the clip, for the
     /// recipient to fetch. A reply, and a page marked done (to its sender), go the same way; an
-    /// update (<see cref="PageKind.Update"/>) goes quietly, in place of the page's alert.
+    /// update (<see cref="PageKind.Update"/>) or a cancel goes quietly, in place of the page's alert.
     /// </summary>
     Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct);
 }
@@ -37,7 +37,7 @@ public enum PageKind
     /// To the people a page went to, in place of its alert, quietly: the page is done.
     Update,
 
-    /// To the people a page went to, in place of its alert, as loud as the page: its sender canceled it.
+    /// To the people a page went to, in place of its alert, quietly: its sender canceled it.
     Cancel,
 }
 
@@ -63,7 +63,7 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
     /// The page a reply answers, or that was marked done.
     public Guid? About { get; init; }
 
-    /// <see cref="PageKind.Done"/>, <see cref="PageKind.Cancel"/>: the page came with a voice message.
+    /// <see cref="PageKind.Done"/>: the page that was done came with a voice message.
     public bool HadVoice { get; init; }
 
     /// <see cref="PageKind.Update"/>: who marked the page done, and their name as this person reads it.
