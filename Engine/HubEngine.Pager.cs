@@ -169,12 +169,13 @@ public sealed partial class HubEngine
             var answered = await StoredMessageAsync(sender.PatientId, aboutId, at);
             replyTo = answered is null ? null : answered.About ?? answered.Id;
         }
-        var page = new PagePush(Guid.NewGuid(), fromDevice.Id, fromDevice.Name, to is null, at, held, text)
+        var fromName = PageAlertText.ShortName(fromDevice.Name);
+        var page = new PagePush(Guid.NewGuid(), fromDevice.Id, fromName, to is null, at, held, text)
         {
             Kind = about is null ? PageKind.Page : PageKind.Reply,
             About = replyTo,
         };
-        await KeepMessageAsync(new PagerMessage(page.PageId, sender.PatientId, fromDevice.Id, fromDevice.Name, to,
+        await KeepMessageAsync(new PagerMessage(page.PageId, sender.PatientId, fromDevice.Id, fromName, to,
             replyTo, about is not null, text, held?.Ms, at));
         var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p, page, ct)));
         var reached = results.Count(r => r);
@@ -229,7 +230,7 @@ public sealed partial class HubEngine
         if (page.DoneBy is not null) return new PageDone(DoneOutcome.AlreadyDone, page);
         if (page.CanceledAt is not null) return new PageDone(DoneOutcome.Canceled, page);
 
-        var myName = devices.FirstOrDefault(d => d.Id == me)?.Name ?? caller.Name;
+        var myName = PageAlertText.ShortName(devices.FirstOrDefault(d => d.Id == me)?.Name ?? caller.Name);
         if (!await _store.PagerMessageDoneAsync(caller.PatientId, id, me, myName, now))
         {
             var current = await StoredMessageAsync(caller.PatientId, id, now);

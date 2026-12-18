@@ -281,6 +281,22 @@ public sealed class PageAlertTextTests
         Assert.Equal(body, alert.Body);
     }
 
+    /// Fork: a person's name on Pager, the part of their phone's name before a possessive.
+    [Theory]
+    [InlineData("Dad’s iPhone 17 Pro", "Dad")]
+    [InlineData("Mom's iPhone", "Mom")]
+    [InlineData("User's", "User")]
+    [InlineData("  USER'S IPHONE  ", "USER")]
+    [InlineData("Charles's iPad", "Charles")]
+    [InlineData("iPhone", "iPhone")]
+    [InlineData("Dad iPhone", "Dad iPhone")]
+    [InlineData("'s iPhone", "'s iPhone")]
+    [InlineData("Dad'sPhone", "Dad'sPhone")]
+    public void ShortName_IsThePartBeforeThePossessive(string name, string expected)
+    {
+        Assert.Equal(expected, PageAlertText.ShortName(name));
+    }
+
     /// Fork: a page its sender canceled, as its alert reads once canceled.
     [Theory]
     [InlineData("take 1 tab", "🚫 Dad: take 1 tab")]
