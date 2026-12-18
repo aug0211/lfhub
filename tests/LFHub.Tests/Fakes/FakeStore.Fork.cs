@@ -31,6 +31,22 @@ internal sealed partial class FakeStore
     /// Fork: the receipt is kept and not used up yet, as HubStore.ReceiptOutstandingAsync reads it.
     public Task<bool> ReceiptOutstandingAsync(string tokenHash) => Task.FromResult(Receipts.ContainsKey(tokenHash));
 
+    /// Fork: a receipt used up and its alarm marked delivered, as HubStore.RedeemReceiptAsync writes it.
+    public Task<(Guid DeviceId, Guid AlarmId, bool Recorded)?> RedeemReceiptAsync(string tokenHash, DateTime at)
+    {
+        if (!Receipts.Remove(tokenHash, out var receipt) || receipt.ExpiresAt <= at)
+            return Task.FromResult<(Guid DeviceId, Guid AlarmId, bool Recorded)?>(null);
+        var row = Devices[receipt.DeviceId];
+        var recorded = false;
+        if (row.ActiveAlarm is { DeliveredAt: null } active && active.AlarmId == receipt.AlarmId &&
+            active.FiredAt == receipt.FiredAt)
+        {
+            row.ActiveAlarmJson = JsonSerializer.Serialize(active with { DeliveredAt = at }, Web);
+            recorded = true;
+        }
+        return Task.FromResult<(Guid DeviceId, Guid AlarmId, bool Recorded)?>((receipt.DeviceId, receipt.AlarmId, recorded));
+    }
+
     /// Fork: Pager's pages and replies, as lfhub.pager_messages holds them.
     public List<PagerMessage> PagerMessages { get; } = [];
 
