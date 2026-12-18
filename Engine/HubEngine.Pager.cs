@@ -106,7 +106,7 @@ public sealed partial class HubEngine
     /// <param name="Messages">The pages that went to or came from them, or to everyone, and the replies to those, and to and from them, oldest first.</param>
     /// <param name="Receipts">How each of those went for each person it went to.</param>
     public sealed record PagerConversation(Guid? Me, IReadOnlyList<PagerMessage> Messages,
-        IReadOnlyList<PagerReceipt>? Receipts = null);
+        IReadOnlyList<PagerReceipt>? Receipts = null, IReadOnlyList<PagerReaction>? Reactions = null);
 
     /// The patient's people: the phones, by their users' names, each with whether it names a watch.
     public async Task<List<PagerPerson>> PagerPeopleAsync(Device caller)
@@ -226,6 +226,59 @@ public sealed partial class HubEngine
         await _store.PagerMessageAsync(patientId, id) is { } message && message.SentAt > now - MessageLifetime
             ? message
             : null;
+
+    /// <summary>Fork: Messages' tapbacks, which Pager offers on any message: ❤️ 👍 👎 😂 ‼️ ❓.</summary>
+    public static readonly IReadOnlyList<string> Tapbacks = ["❤️", "👍", "👎", "😂", "‼️", "❓"];
+
+    /// <summary>The tapback <paramref name="raw"/> is, its variation selector or not; null for none.</summary>
+    public static string? Tapback(string raw)
+    {
+        var bare = raw.Trim().Replace("\uFE0F", "", StringComparison.Ordinal);
+        return Tapbacks.FirstOrDefault(t => t.Replace("\uFE0F", "", StringComparison.Ordinal) == bare);
+    }
+
+    public enum ReactOutcome
+    {
+        Reacted,
+        Removed,
+        Unknown,
+        NotYours,
+    }
+
+    /// <summary>
+    /// The person of <paramref name="caller"/> puts tapback <paramref name="emoji"/> on page or reply
+    /// <paramref name="id"/>, one they can see, in place of any of theirs there; null takes theirs off.
+    /// As in Messages, whoever sent the message is told, or, on one's own, those it went to: a normal
+    /// alert, not a page's.
+    /// </summary>
+    public async Task<ReactOutcome> ReactAsync(Device caller, Guid id, string? emoji, CancellationToken ct)
+    {
+        var devices = await _store.DevicesForPatientAsync(caller.PatientId);
+        var now = UtcNow;
+        if (await StoredMessageAsync(caller.PatientId, id, now) is not { } message) return ReactOutcome.Unknown;
+        if (PersonOf(caller, devices) is not { } me || message.FromId != me && message.To is { } to && to != me)
+            return ReactOutcome.NotYours;
+        var myName = UserName(devices.FirstOrDefault(d => d.Id == me) ?? caller);
+        await _store.SetPagerReactionAsync(id, me, myName, emoji, now);
+        PagerChanged(caller.PatientId);
+        if (emoji is null) return ReactOutcome.Removed;
+
+        var phones = Phones(devices);
+        var people = message.FromId != me ? phones.Where(p => p.Id == message.FromId)
+            : message.To is { } one ? phones.Where(p => p.Id == one)
+            : phones.Where(p => p.Id != me);
+        var push = new PagePush(Guid.NewGuid(), me, myName, message.To is null, now, null, message.Text)
+        {
+            Kind = PageKind.Reaction,
+            About = message.Id,
+            Emoji = emoji,
+            HadVoice = message.VoiceMs is not null,
+        };
+        foreach (var person in people.ToList())
+            await PagePersonAsync(person, push, devices, ct);
+        _log.LogInformation("Page {Page} got a tapback from {Device}", id, caller.Id);
+        return ReactOutcome.Reacted;
+    }
 
     /// <summary>
     /// Marks page <paramref name="id"/> done, by the person of <paramref name="caller"/>, who must be one
@@ -380,7 +433,9 @@ public sealed partial class HubEngine
         var ids = mine.Select(m => m.Id).ToHashSet();
         var receipts = (await _store.PagerReceiptsAsync(caller.PatientId, UtcNow - MessageLifetime))
             .Where(r => ids.Contains(r.PageId)).ToList();
-        return new PagerConversation(me, mine, receipts);
+        var reactions = (await _store.PagerReactionsAsync(caller.PatientId, UtcNow - MessageLifetime))
+            .Where(r => ids.Contains(r.PageId)).ToList();
+        return new PagerConversation(me, mine, receipts, reactions);
     }
 
     /// <summary>
