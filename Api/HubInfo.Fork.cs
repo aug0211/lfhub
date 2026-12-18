@@ -31,7 +31,10 @@ public static partial class HubInfo
     /// <summary>Fork: tapbacks on Pager's messages (POST /v1/pager/react/{id}), as Messages has them.</summary>
     public const string Tapbacks = "tapbacks";
 
+    /// <summary>Fork: an admin renames any of the patient's devices (PUT /v1/devices/{id}/name).</summary>
+    public const string DeviceNames = "deviceNames";
+
     [SuppressMessage("Performance", "CA1810:Initialize reference type static fields inline",
         Justification = "Adds the fork's features to the list in HubInfo.cs without changing its line.")]
-    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users, BundleChanges, Tapbacks];
+    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users, BundleChanges, Tapbacks, DeviceNames];
 }

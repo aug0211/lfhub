@@ -211,6 +211,29 @@ public sealed class UsersApiTests(PostgresFixture db) : IClassFixture<PostgresFi
         Assert.Equal("Dad", (await BodyAsync(await RenameAsync(dad.Key, dad.Id, " ")))["name"]!.GetValue<string>());
     }
 
+    private async Task<HttpResponseMessage> RenameDeviceAsync(string key, Guid deviceId, string? name) =>
+        await SendAsync(HttpMethod.Put, $"/v1/devices/{deviceId}/name", key, new { name });
+
+    [Fact]
+    public async Task DeviceRename_IsAnAdmins_OrTheDevicesOwn_AndNamesItsUser()
+    {
+        var admin = await AdminAsync("Mom’s iPhone 15 Pro");
+        var member = await MemberAsync(admin.Key, "User’s iPhone Air");
+        var other = await MemberAsync(admin.Key, "Grandma’s iPhone");
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await RenameDeviceAsync(member.Key, other.Id, "Nana’s iPhone")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await RenameDeviceAsync(member.Key, member.Id, "User’s Phone")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await RenameDeviceAsync(admin.Key, other.Id, "  Nana’s iPhone 16  ")).StatusCode);
+        Assert.Equal("Nana’s iPhone 16", (await db.Store.DeviceAsync(other.Id))!.Name);
+        // A user without a name of their own goes by their phone's.
+        Assert.Equal("Nana", User(await UsersAsync(member.Key), other.Id)["name"]!.GetValue<string>());
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await RenameDeviceAsync(admin.Key, other.Id, "  ")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await RenameDeviceAsync(admin.Key, Guid.NewGuid(), "Someone")).StatusCode);
+        Assert.Equal("Nana’s iPhone 16", (await db.Store.DeviceAsync(other.Id))!.Name);
+    }
+
     [Fact]
     public async Task Rename_IsTheUsersOwn_OrAnAdmins()
     {
