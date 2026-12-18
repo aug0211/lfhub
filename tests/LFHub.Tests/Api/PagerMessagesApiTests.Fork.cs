@@ -100,7 +100,7 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
     private Task<HttpResponseMessage> DoneAsync(string key, Guid id) =>
         SendAsync(HttpMethod.Post, $"/v1/pager/done/{id}", key);
 
-    private async Task<JsonObject> BodyAsync(HttpResponseMessage response)
+    private static async Task<JsonObject> BodyAsync(HttpResponseMessage response)
     {
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<JsonObject>(Ct))!;
