@@ -71,6 +71,16 @@ public sealed class DeviceNameApiTests(PostgresFixture db) : IClassFixture<Postg
     }
 
     [Fact]
+    public async Task HealthChecks_AnswerHead_AsUptimeMonitorsAsk()
+    {
+        using var healthz = new HttpRequestMessage(HttpMethod.Head, "/healthz");
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(healthz, Ct)).StatusCode);
+        // The engine does not tick on this test server: HEAD answers as GET does, not 405.
+        using var livez = new HttpRequestMessage(HttpMethod.Head, "/livez");
+        Assert.Equal((await _client.GetAsync("/livez", Ct)).StatusCode, (await _client.SendAsync(livez, Ct)).StatusCode);
+    }
+
+    [Fact]
     public async Task ADevice_RenamesItself_Trimmed()
     {
         var (id, key) = await DeviceAsync("Apple Watch");
