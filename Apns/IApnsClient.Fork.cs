@@ -44,7 +44,7 @@ public enum PageKind
 /// <summary>Fork: one page, as each person it goes to gets it.</summary>
 /// <param name="PageId">The page's id; for <see cref="PageKind.Update"/>, the id of the page that is done.</param>
 /// <param name="FromId">The person who paged: their phone's device id, or the watch's own with no phone naming it.</param>
-/// <param name="FromName">That device's name on the hub.</param>
+/// <param name="FromName">Their user's name (HubEngine.UserName).</param>
 /// <param name="ToAll">The page went to everyone, not this person alone.</param>
 /// <param name="Voice">The voice clip that came with the page; null for a page alone.</param>
 /// <param name="Text">The short message that came with the page (<see cref="PageAlertText"/>); null for none.</param>

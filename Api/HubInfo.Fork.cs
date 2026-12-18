@@ -16,7 +16,13 @@ public static partial class HubInfo
     /// </summary>
     public const string WatchInvite = "watchInvite";
 
+    /// <summary>
+    /// Fork: the patient's users, each with their devices and a name Pager shows everywhere
+    /// (GET /v1/users, PUT /v1/users/{id}/name).
+    /// </summary>
+    public const string Users = "users";
+
     [SuppressMessage("Performance", "CA1810:Initialize reference type static fields inline",
         Justification = "Adds the fork's features to the list in HubInfo.cs without changing its line.")]
-    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite];
+    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users];
 }

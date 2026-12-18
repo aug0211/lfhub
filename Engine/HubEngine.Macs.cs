@@ -24,7 +24,7 @@ public sealed partial class HubEngine
     internal const string ClaimedByKey = "lfClaimedBy";
 
     /// A Mac the patient's devices include, and the person who claimed it, if anyone, by their
-    /// phone's id and name on Pager.
+    /// phone's id and their user's name.
     public sealed record MacClaim(Guid Id, Guid? ClaimedBy, string? ClaimedByName);
 
     public enum ClaimCheck
@@ -85,7 +85,7 @@ public sealed partial class HubEngine
         devices.Where(IsMac).Select(mac =>
         {
             var owner = PersonOf(mac, devices) is { } id ? devices.FirstOrDefault(d => d.Id == id) : null;
-            return new MacClaim(mac.Id, owner?.Id, owner is null ? null : PageAlertText.ShortName(owner.Name));
+            return new MacClaim(mac.Id, owner?.Id, owner is null ? null : UserName(owner));
         }).ToList();
 
     /// <summary>
