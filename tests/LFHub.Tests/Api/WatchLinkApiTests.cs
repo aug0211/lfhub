@@ -105,6 +105,28 @@ public sealed class WatchLinkApiTests(PostgresFixture db) : IClassFixture<Postgr
     }
 
     [Fact]
+    public async Task HandledOnTheWatch_SecondSnooze_TakesItsLength()
+    {
+        var (phoneId, phoneKey) = await DeviceAsync("Test phone");
+        var (watchId, watchKey) = await DeviceAsync("Test watch");
+        var low = Alarm.Create(AlarmType.Low);
+        low.SnoozeDuration = 15;
+        Assert.Equal(HttpStatusCode.NoContent, await SendAsync(HttpMethod.Put, "/v1/device/alarms", phoneKey,
+            AlarmSettingsJson.Serialize([low], new AlarmConfiguration(), "test")));
+        Assert.Equal(HttpStatusCode.NoContent, await SendAsync(HttpMethod.Put, "/v1/device/clientsettings", phoneKey,
+            new { lfWatchDevice = watchId.ToString() }));
+
+        var tapped = _time.GetUtcNow().AddSeconds(-10);
+        var at = tapped.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        Assert.Equal(HttpStatusCode.NoContent, await SendAsync(HttpMethod.Post,
+            $"/v1/device/alarm/{low.Id}/handled?action=snooze&units=30&at={at}", watchKey));
+
+        var phone = await db.Store.DeviceAsync(phoneId);
+        var (_, until) = Assert.Single(JsonSerializer.Deserialize<AlarmState>(phone!.AlarmStateJson!)!.WatchSnoozes!);
+        Assert.Equal(tapped.UtcDateTime.AddMinutes(30), until);
+    }
+
+    [Fact]
     public async Task HandledOnAPhone_KeepsNoSnoozeForItsWatch()
     {
         var (phoneId, phoneKey) = await DeviceAsync("Test phone");

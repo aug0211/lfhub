@@ -98,7 +98,8 @@ public static partial class HubApi
     /// <summary>
     /// Fork: the rest of POST /v1/device/alarm/{id}/handled, for a phone and its watch
     /// (<see cref="HubEngine.LinkedAlarmHandledAsync"/>). The watch adds <c>action=snooze</c> for its
-    /// Snooze button, and <c>at</c>, the Unix time it was tapped.
+    /// Snooze button, <c>units</c> for one of a length of its own, in the alarm's snooze unit, and
+    /// <c>at</c>, the Unix time it was tapped.
     /// </summary>
     private static Task LinkedHandledAsync(HttpContext ctx, HubEngine engine, Device device, Guid alarmId)
     {
@@ -108,7 +109,9 @@ public static partial class HubApi
         if (long.TryParse(query["at"].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
             && seconds is > 0 and <= (long)MaxUnixSeconds)
             at = DateTime.UnixEpoch.AddSeconds(seconds);
-        return engine.LinkedAlarmHandledAsync(device, alarmId, snooze, at, CancellationToken.None);
+        int? units = int.TryParse(query["units"].ToString(), NumberStyles.None, CultureInfo.InvariantCulture,
+            out var count) && count is > 0 and <= 100_000 ? count : null;
+        return engine.LinkedAlarmHandledAsync(device, alarmId, snooze, at, units, CancellationToken.None);
     }
 
     /// <summary>
