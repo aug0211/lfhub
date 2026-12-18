@@ -324,4 +324,18 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         Assert.True(cancel.ToAll);
         Assert.DoesNotContain(_apns.Pages, p => p.Token == sender.Token);
     }
+
+    [Fact]
+    public async Task PagesAndDones_NameEachPersonByTheirPhonesNameBeforeThePossessive()
+    {
+        var sender = await PersonAsync("Dad’s iPhone 17 Pro");
+        var person = await PersonAsync("Linc's iPhone");
+        var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
+        Assert.Equal("Dad", _apns.Pages[^1].Page.FromName);
+        Assert.Equal("Dad", Message(await MessagesAsync(person.Key), id)!["fromName"]!.GetValue<string>());
+
+        Assert.Equal(HttpStatusCode.OK, (await DoneAsync(person.Key, id)).StatusCode);
+        var (_, done, _) = Assert.Single(_apns.Pages, p => p.Token == sender.Token && p.Page.Kind == PageKind.Done);
+        Assert.Equal("Linc", done.FromName);
+    }
 }

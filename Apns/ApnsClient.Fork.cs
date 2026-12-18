@@ -203,6 +203,24 @@ public static class PageAlertText
     public static (string Title, string? Body) Update(string name, string? text, string doneByName) =>
         ($"✅ {Build(name, text, false, null).Title}", $"Done by {doneByName}");
 
+    /// <summary>
+    /// A person's name on Pager: the part of their phone's name before a possessive, "Dad" from
+    /// "Dad’s iPhone 17 Pro", so the alert's title has room for the message; the whole name without
+    /// one. LoopFollow shortens names the same way (PagerText.shortName).
+    /// </summary>
+    public static string ShortName(string name)
+    {
+        var trimmed = name.Trim();
+        for (var i = 1; i + 1 < trimmed.Length; i++)
+        {
+            if (trimmed[i] is not ('\'' or '\u2019') || trimmed[i + 1] is not ('s' or 'S')) continue;
+            if (i + 2 < trimmed.Length && !char.IsWhiteSpace(trimmed[i + 2])) continue;
+            var prefix = trimmed[..i].TrimEnd();
+            if (prefix.Length > 0) return prefix;
+        }
+        return trimmed;
+    }
+
     /// The characters a person sees: an emoji or an accented letter is one.
     private static List<string> Characters(string text)
     {
