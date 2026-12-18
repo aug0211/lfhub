@@ -34,8 +34,19 @@ public sealed record PageCancelResponse(bool Canceled, bool Already, long? Cance
 /// <param name="About">The page a reply answers.</param>
 /// <param name="VoiceSeconds">The length of its voice message; null for none.</param>
 /// <param name="CanceledAt">When its sender canceled it.</param>
+/// <param name="Receipts">How it went for each person it went to.</param>
 public sealed record PagerMessageEntry(Guid Id, Guid From, string FromName, Guid? To, Guid? About, bool Reply,
-    string? Text, int? VoiceSeconds, long At, Guid? DoneBy, string? DoneByName, long? DoneAt, long? CanceledAt);
+    string? Text, int? VoiceSeconds, long At, Guid? DoneBy, string? DoneByName, long? DoneAt, long? CanceledAt,
+    IEnumerable<PagerReceiptEntry>? Receipts = null);
+
+/// <summary>
+/// Fork: how a page or reply went for one person it went to: when one of their devices got it, and when
+/// they read it. Unix seconds; null until then.
+/// </summary>
+public sealed record PagerReceiptEntry(Guid Person, string Name, long? DeliveredAt, long? ReadAt);
+
+/// <summary>Fork: POST /v1/pager/read: pages and replies to the device's person that they read.</summary>
+public sealed record PagerReadRequest(IReadOnlyList<Guid>? Ids);
 
 /// <summary>Fork: a Mac of the patient's, in GET /v1/devices/macs: the person who claimed it, if anyone.</summary>
 /// <param name="ClaimedBy">The phone of the person who claimed it; null while no one has.</param>
@@ -182,6 +193,8 @@ public static partial class HubApi
         // Marking pages done, and reading the conversations, which Pager does as it opens.
         var dones = new SlidingWindowLimiter<Guid>(20, TimeSpan.FromMinutes(1), time);
         var conversations = new SlidingWindowLimiter<Guid>(60, TimeSpan.FromMinutes(1), time);
+        // Pages marked read, as alerts open and conversations show them.
+        var reads = new SlidingWindowLimiter<Guid>(60, TimeSpan.FromMinutes(1), time);
 
         v1.MapGet("/pager/people", async (HttpContext ctx, HubStore store, HubEngine engine) =>
         {
@@ -269,11 +282,38 @@ public static partial class HubApi
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             if (!conversations.TryTake(device.Id)) return TooManyRequests(ctx, "too many requests");
             var conversation = await engine.PagerConversationAsync(device);
+            var receipts = (conversation.Receipts ?? []).ToLookup(r => r.PageId);
             return Results.Ok(new PagerMessagesResponse(conversation.Me, conversation.Messages.Select(m =>
                 new PagerMessageEntry(m.Id, m.FromId, m.FromName, m.To, m.About, m.Reply, m.Text,
                     m.VoiceMs is { } ms ? Math.Max(1, (int)Math.Round(ms / 1000.0, MidpointRounding.AwayFromZero)) : null,
                     UnixSeconds(m.SentAt) ?? 0, m.DoneBy, m.DoneByName, UnixSeconds(m.DoneAt),
-                    UnixSeconds(m.CanceledAt))).ToList()));
+                    UnixSeconds(m.CanceledAt),
+                    receipts[m.Id].Select(r => new PagerReceiptEntry(r.PersonId, r.PersonName,
+                        UnixSeconds(r.DeliveredAt), UnixSeconds(r.ReadAt))).ToList())).ToList()));
+        });
+
+        // A page's delivery receipt: the device that showed it posts back the token its push carried.
+        // The token is the credential, since a notification service extension cannot read the device
+        // key; it is never logged.
+        v1.MapPost("/pager/receipt/{token}", async (string token, HttpContext ctx, HubEngine engine) =>
+        {
+            if (!clipFetches.TryTake(ClientAddress.Of(ctx)) || !allClipFetches.TryTake("clip"))
+                return TooManyRequests(ctx, "too many receipts");
+            if (!AlarmReceipts.IsWellFormed(token) || !await engine.PageDeliveredAsync(token))
+                return Results.Problem("unknown or expired receipt", statusCode: 404);
+            return Results.NoContent();
+        });
+
+        // Pages and replies to the device's person that they read: opened their alerts, or saw them
+        // in the conversation.
+        v1.MapPost("/pager/read", async (PagerReadRequest req, HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!reads.TryTake(device.Id)) return TooManyRequests(ctx, "too many requests");
+            if (req.Ids is not { Count: > 0 and <= MaxReadIds } ids)
+                return Results.Problem($"ids: one to {MaxReadIds} pages", statusCode: 400);
+            await engine.PagerReadAsync(device, ids.Distinct().ToList());
+            return Results.NoContent();
         });
 
         // A voice clip, for a person its page went to. The token the page carried, in the
@@ -302,6 +342,9 @@ public static partial class HubApi
     /// <see cref="MaxBodyBytes"/> (256 KB), the cap on every request body, which a clip must fit within.
     /// </summary>
     internal const int MaxVoiceClipBytes = 240 * 1024;
+
+    /// The most pages one POST /v1/pager/read marks read.
+    internal const int MaxReadIds = 200;
 
     /// Fork: the longest a voice clip may say it plays, in milliseconds.
     internal const int MaxVoiceClipMs = 60_000;

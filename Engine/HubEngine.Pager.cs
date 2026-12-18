@@ -103,7 +103,9 @@ public sealed partial class HubEngine
 
     /// <param name="Me">The person who asked; null for a watch no phone names.</param>
     /// <param name="Messages">The pages that went to or came from them, or to everyone, and the replies to those, and to and from them, oldest first.</param>
-    public sealed record PagerConversation(Guid? Me, IReadOnlyList<PagerMessage> Messages);
+    /// <param name="Receipts">How each of those went for each person it went to.</param>
+    public sealed record PagerConversation(Guid? Me, IReadOnlyList<PagerMessage> Messages,
+        IReadOnlyList<PagerReceipt>? Receipts = null);
 
     /// The patient's people: the phones, by their users' names, each with whether it names a watch.
     public async Task<List<PagerPerson>> PagerPeopleAsync(Device caller)
@@ -182,7 +184,12 @@ public sealed partial class HubEngine
         };
         await KeepMessageAsync(new PagerMessage(page.PageId, sender.PatientId, fromDevice.Id, fromName, to,
             replyTo, about is not null, text, held?.Ms, at));
-        var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p, page, devices, ct)));
+        var receipts = await KeepReceiptsAsync(page.PageId, targets);
+        var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p,
+            receipts.TryGetValue(p.Id, out var receipt) ? page with { Receipt = receipt } : page, devices, ct)));
+        // A reply reads the page it answers.
+        if (replyTo is { } answeredId && from is { } replier) await ReadQuietlyAsync(sender.PatientId, replier, answeredId, at);
+        PagerChanged(sender.PatientId);
         var reached = results.Count(r => r);
         if (held is null)
             _log.LogInformation("Page {Page} from {Device} to {Target}: {Reached} of {Count} reached", page.PageId,
@@ -248,6 +255,8 @@ public sealed partial class HubEngine
             return new PageDone(outcome, current);
         }
         var done = page with { DoneBy = me, DoneByName = myName, DoneAt = now };
+        await ReadQuietlyAsync(caller.PatientId, me, id, now);
+        PagerChanged(caller.PatientId);
 
         var toSender = false;
         if (devices.FirstOrDefault(d => d.Id == page.FromId) is { } sender)
@@ -314,6 +323,7 @@ public sealed partial class HubEngine
             Kind = PageKind.Cancel,
             About = page.Id,
         };
+        PagerChanged(caller.PatientId);
         var results = await Task.WhenAll(people.Select(p => PagePersonAsync(p, push, devices, ct)));
         _log.LogInformation("Page {Page} canceled by {Device}: {Reached} of {Count} told", page.Id, caller.Id,
             results.Count(r => r), people.Count);
@@ -366,7 +376,80 @@ public sealed partial class HubEngine
         var mine = all.Where(m => m.Reply
             ? m.About is { } a && pages.Contains(a) || m.FromId == me || m.To == me
             : pages.Contains(m.Id)).ToList();
-        return new PagerConversation(me, mine);
+        var ids = mine.Select(m => m.Id).ToHashSet();
+        var receipts = (await _store.PagerReceiptsAsync(caller.PatientId, UtcNow - MessageLifetime))
+            .Where(r => ids.Contains(r.PageId)).ToList();
+        return new PagerConversation(me, mine, receipts);
+    }
+
+    /// <summary>
+    /// A delivery receipt for each person a page goes to, kept by its hash, as the alarm pushes' are;
+    /// none when they cannot be kept, and the page goes without them.
+    /// </summary>
+    private async Task<Dictionary<Guid, string>> KeepReceiptsAsync(Guid pageId, List<Device> people)
+    {
+        var tokens = people.ToDictionary(p => p.Id, _ => AlarmReceipts.NewToken());
+        try
+        {
+            await _store.AddPagerReceiptsAsync(pageId, people
+                .Select(p => new PagerReceiptToken(p.Id, UserName(p), AlarmReceipts.Hash(tokens[p.Id]))).ToList());
+            return tokens;
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Receipts for page {Page} could not be kept: {Message}", pageId, ex.Message);
+            return new Dictionary<Guid, string>();
+        }
+    }
+
+    /// <summary>
+    /// The page or reply whose push carried <paramref name="token"/> reached its person: one of their
+    /// devices posted it back. False for a token the hub does not know. The token is never logged.
+    /// </summary>
+    public async Task<bool> PageDeliveredAsync(string token)
+    {
+        var (known, patientId) = await _store.PagerDeliveredAsync(AlarmReceipts.Hash(token), UtcNow);
+        if (patientId is { } patient) PagerChanged(patient);
+        return known;
+    }
+
+    /// <summary>
+    /// The person of <paramref name="caller"/> read these pages and replies that went to them: opened
+    /// their alerts or saw them in the conversation. How many they had not read before.
+    /// </summary>
+    public async Task<int> PagerReadAsync(Device caller, IReadOnlyCollection<Guid> ids)
+    {
+        if (ids.Count == 0) return 0;
+        var devices = await _store.DevicesForPatientAsync(caller.PatientId);
+        if (PersonOf(caller, devices) is not { } me) return 0;
+        var read = await _store.PagerReadAsync(caller.PatientId, me, ids, UtcNow);
+        if (read > 0) PagerChanged(caller.PatientId);
+        return read;
+    }
+
+    /// Marks a page read by a person who answered it; a failure only leaves it unread.
+    private async Task ReadQuietlyAsync(Guid patientId, Guid person, Guid pageId, DateTime at)
+    {
+        try
+        {
+            await _store.PagerReadAsync(patientId, person, [pageId], at);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Page {Page} could not be marked read: {Message}", pageId, ex.Message);
+        }
+    }
+
+    private long _pagerChanges;
+
+    /// <summary>
+    /// Pager's conversations changed for the patient: the bundle's "pager" part moves, which ends the
+    /// long polls of their open apps at once, so they read the conversations again.
+    /// </summary>
+    private void PagerChanged(Guid patientId)
+    {
+        if (_runtimes.TryGetValue(patientId, out var rt))
+            rt.State.KeepPagerPart(Interlocked.Increment(ref _pagerChanges));
     }
 
     /// <summary>

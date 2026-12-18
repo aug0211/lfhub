@@ -48,7 +48,39 @@ public partial interface IHubStore
     /// reply, or done or canceled already; true when this marked it.
     /// </summary>
     Task<bool> PagerMessageCancelAsync(Guid patientId, Guid id, DateTime at);
+
+    /// <summary>
+    /// Fork: a delivery receipt for each person the page <paramref name="pageId"/> went to, by the
+    /// hash of the token its push carried; the page is kept already.
+    /// </summary>
+    Task AddPagerReceiptsAsync(Guid pageId, IReadOnlyList<PagerReceiptToken> receipts);
+
+    /// <summary>
+    /// Fork: the page whose push carried the receipt with this hash reached its person. Known is false
+    /// for a receipt the hub does not have; PatientId is the page's patient when this marked it
+    /// delivered, null when it was already.
+    /// </summary>
+    Task<(bool Known, Guid? PatientId)> PagerDeliveredAsync(string tokenHash, DateTime at);
+
+    /// <summary>
+    /// Fork: the person <paramref name="personId"/> read the patient's pages and replies
+    /// <paramref name="pageIds"/> that went to them, and so got them; how many they had not read before.
+    /// </summary>
+    Task<int> PagerReadAsync(Guid patientId, Guid personId, IReadOnlyCollection<Guid> pageIds, DateTime at);
+
+    /// <summary>Fork: the receipts of the patient's pages and replies sent after <paramref name="since"/>.</summary>
+    Task<List<PagerReceipt>> PagerReceiptsAsync(Guid patientId, DateTime since);
 }
+
+/// <summary>Fork: a receipt to keep for a person a page goes to: the hash of the token its push carries.</summary>
+public sealed record PagerReceiptToken(Guid PersonId, string PersonName, string TokenHash);
+
+/// <summary>
+/// Fork: how a page or reply went for one person it went to: when one of their devices got it, and
+/// when they read it: opened its alert, answered it, or saw it in the conversation.
+/// </summary>
+public sealed record PagerReceipt(Guid PageId, Guid PersonId, string PersonName, DateTime? DeliveredAt,
+    DateTime? ReadAt);
 
 /// <summary>
 /// Fork: a Pager page, or a reply to one, as LF Hub keeps it, for a day. A page is open until one

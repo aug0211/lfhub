@@ -63,6 +63,12 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
     /// The page a reply answers, or that was marked done.
     public Guid? About { get; init; }
 
+    /// <summary>
+    /// A page or reply: the token the device that shows it posts back to POST /v1/pager/receipt/{token},
+    /// so its sender sees it delivered. One per person; null for none.
+    /// </summary>
+    public string? Receipt { get; init; }
+
     /// <see cref="PageKind.Done"/>: the page that was done came with a voice message.
     public bool HadVoice { get; init; }
 

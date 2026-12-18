@@ -16,6 +16,13 @@ public sealed partial class PatientState
         }
     }
 
+    /// <summary>
+    /// Fork: the bundle's "pager" part, which moves whenever Pager's conversations change, so an open
+    /// app's long poll ends at once and it reads them again. <paramref name="change"/> only ever grows.
+    /// </summary>
+    internal void KeepPagerPart(long change) =>
+        KeepBundlePart("pager", new System.Text.Json.Nodes.JsonObject { ["change"] = change });
+
     private void NoteNightscoutNewest(List<Reading> nsData)
     {
         if (nsData.Count == 0) return;

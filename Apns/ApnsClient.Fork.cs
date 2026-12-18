@@ -79,6 +79,7 @@ public sealed partial class ApnsClient
             lfPage["doneByName"] = page.DoneByName;
         }
         if (page.Text is { } text) lfPage["text"] = text;
+        if (page.Receipt is { } receipt) lfPage["receipt"] = receipt;
         if (page.Voice is { } voice)
         {
             lfPage["voice"] = new JsonObject

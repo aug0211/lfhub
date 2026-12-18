@@ -80,6 +80,50 @@ internal sealed partial class FakeStore
         return Task.FromResult(true);
     }
 
+    /// Fork: Pager's receipts, as lfhub.pager_receipts holds them, with each one's token hash.
+    public List<(PagerReceipt Receipt, string TokenHash)> PagerReceipts { get; } = [];
+
+    public Task AddPagerReceiptsAsync(Guid pageId, IReadOnlyList<PagerReceiptToken> receipts)
+    {
+        foreach (var receipt in receipts)
+        {
+            if (PagerReceipts.Any(r => r.Receipt.PageId == pageId && r.Receipt.PersonId == receipt.PersonId)) continue;
+            PagerReceipts.Add((new PagerReceipt(pageId, receipt.PersonId, receipt.PersonName, null, null),
+                receipt.TokenHash));
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<(bool Known, Guid? PatientId)> PagerDeliveredAsync(string tokenHash, DateTime at)
+    {
+        var index = PagerReceipts.FindIndex(r => r.TokenHash == tokenHash);
+        if (index < 0) return Task.FromResult<(bool, Guid?)>((false, null));
+        var (receipt, hash) = PagerReceipts[index];
+        if (receipt.DeliveredAt is not null) return Task.FromResult<(bool, Guid?)>((true, null));
+        PagerReceipts[index] = (receipt with { DeliveredAt = at }, hash);
+        var patient = PagerMessages.FirstOrDefault(m => m.Id == receipt.PageId)?.PatientId;
+        return Task.FromResult<(bool, Guid?)>((true, patient));
+    }
+
+    public Task<int> PagerReadAsync(Guid patientId, Guid personId, IReadOnlyCollection<Guid> pageIds, DateTime at)
+    {
+        var count = 0;
+        for (var i = 0; i < PagerReceipts.Count; i++)
+        {
+            var (receipt, hash) = PagerReceipts[i];
+            if (receipt.PersonId != personId || receipt.ReadAt is not null || !pageIds.Contains(receipt.PageId)
+                || !PagerMessages.Any(m => m.Id == receipt.PageId && m.PatientId == patientId)) continue;
+            PagerReceipts[i] = (receipt with { ReadAt = at, DeliveredAt = receipt.DeliveredAt ?? at }, hash);
+            count++;
+        }
+        return Task.FromResult(count);
+    }
+
+    public Task<List<PagerReceipt>> PagerReceiptsAsync(Guid patientId, DateTime since) =>
+        Task.FromResult(PagerReceipts.Select(r => r.Receipt)
+            .Where(r => PagerMessages.Any(m => m.Id == r.PageId && m.PatientId == patientId && m.SentAt > since))
+            .ToList());
+
     /// Fork: where the patient's page <paramref name="id"/> is, while it is neither done nor canceled; -1 otherwise.
     private int Open(Guid patientId, Guid id) => PagerMessages.FindIndex(m =>
         m.PatientId == patientId && m.Id == id && !m.Reply && m.DoneBy is null && m.CanceledAt is null);
