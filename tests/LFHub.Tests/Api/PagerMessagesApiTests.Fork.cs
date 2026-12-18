@@ -260,7 +260,7 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
     }
 
     [Fact]
-    public async Task Cancel_TellsThePersonAsLoudlyAsThePage_InThePagesPlace()
+    public async Task Cancel_UpdatesThePersonsAlert_InThePagesPlace()
     {
         var sender = await PersonAsync("Dad");
         var person = await PersonAsync("Linc");

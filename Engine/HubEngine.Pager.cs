@@ -17,8 +17,8 @@ namespace LFHub.Engine;
 /// The hub keeps each page, and each reply to one, for a day (<see cref="MessageLifetime"/>). A page
 /// is open until one of the people it went to marks it done (<see cref="PageDoneAsync"/>): its sender
 /// then gets "Linc: ✅ Done", as loud as a page, and the page's alert, where the others got it, reads
-/// as done. Until then its sender can cancel it (<see cref="PageCancelAsync"/>): the people it went to
-/// get "Dad: 🚫 Canceled", as loud as a page, in its alert's place. A reply is never done.
+/// as done. Until then its sender can cancel it (<see cref="PageCancelAsync"/>): where the people it
+/// went to got it, its alert reads as canceled, quietly. A reply is never done.
 /// </para>
 /// </summary>
 public sealed partial class HubEngine
@@ -275,8 +275,8 @@ public sealed partial class HubEngine
 
     /// <summary>
     /// Cancels page <paramref name="id"/>, which the person of <paramref name="caller"/> sent, while no one
-    /// has marked it done. The people it went to get "Dad: 🚫 Canceled" as they got the page, as loud, in
-    /// the page's alert's place (the same collapse id), so the page no longer reads as one to act on.
+    /// has marked it done. Where the people it went to got the page, its alert is replaced, quietly
+    /// (the same collapse id), by "🚫 Dad: take 1 tab", "Canceled", so it no longer reads as one to act on.
     /// </summary>
     public async Task<PageCancel> PageCancelAsync(Device caller, Guid id, CancellationToken ct)
     {
@@ -307,7 +307,6 @@ public sealed partial class HubEngine
         {
             Kind = PageKind.Cancel,
             About = page.Id,
-            HadVoice = page.VoiceMs is not null,
         };
         var results = await Task.WhenAll(people.Select(p => PagePersonAsync(p, push, ct)));
         _log.LogInformation("Page {Page} canceled by {Device}: {Reached} of {Count} told", page.Id, caller.Id,
