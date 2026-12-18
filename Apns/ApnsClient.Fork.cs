@@ -24,8 +24,15 @@ public sealed partial class ApnsClient
     /// Fork: the Pager beep, four quick walkie-talkie beeps, in the LoopFollow app and in its watch app.
     internal const string PageSound = "Pager_Beep.wav";
 
-    /// Fork: the notification category of a page, in the LoopFollow app and in its watch app.
+    /// Fork: the notification category of a page, in the LoopFollow app and in its watch app: Done,
+    /// then Quick Replies.
     internal const string PageCategory = "lfhub-page";
+
+    /// Fork: the notification category of a reply, and of a page marked done: Quick Replies alone.
+    internal const string PageReplyCategory = "lfhub-reply";
+
+    /// Fork: the notification category of a page's update once it is done: no buttons.
+    internal const string PageUpdateCategory = "lfhub-done";
 
     /// Fork: a page not delivered within this is not delivered late.
     private static readonly TimeSpan PagePushLifetime = PagePush.Lifetime;
@@ -39,10 +46,19 @@ public sealed partial class ApnsClient
     /// milliseconds and the token that fetches it. A page with a message puts it in the title
     /// ("Dad: take 1 tab"), and in the body as well when it is too long for the title
     /// (<see cref="PageAlertText"/>); `lfPage.text` carries it, for the watch to name the sender its way.
+    /// A reply reads as a page with a message; `lfPage.kind` says "reply" and `lfPage.about` names the
+    /// page it answers. A page marked done goes to its sender from the person who did it, "User: ✅ Done",
+    /// as loud as a page. Every alert's collapse id is its page's, so a page's update, "✅ Dad: take
+    /// 1 tab", "Done by User", takes the page's place in Notification Center, without a sound.
     /// </summary>
     public Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct)
     {
-        var (title, body) = PageAlertText.Build(page.FromName, page.Text, page.ToAll, page.Voice?.Seconds);
+        var (title, body) = page.Kind switch
+        {
+            PageKind.Done => PageAlertText.Done(page.FromName, page.Text, page.HadVoice),
+            PageKind.Update => PageAlertText.Update(page.FromName, page.Text, page.DoneByName ?? "someone"),
+            _ => PageAlertText.Build(page.FromName, page.Text, page.ToAll, page.Voice?.Seconds),
+        };
         var alert = new JsonObject { ["title"] = title };
         if (body is not null) alert["body"] = body;
         var lfPage = new JsonObject
@@ -53,6 +69,13 @@ public sealed partial class ApnsClient
             ["all"] = page.ToAll,
             ["at"] = new DateTimeOffset(page.At, TimeSpan.Zero).ToUnixTimeSeconds(),
         };
+        if (KindName(page.Kind) is { } kind) lfPage["kind"] = kind;
+        if (page.About is { } about) lfPage["about"] = about.ToString().ToUpperInvariant();
+        if (page.Kind == PageKind.Update && page.DoneBy is { } doneBy)
+        {
+            lfPage["doneBy"] = doneBy.ToString().ToUpperInvariant();
+            lfPage["doneByName"] = page.DoneByName;
+        }
         if (page.Text is { } text) lfPage["text"] = text;
         if (page.Voice is { } voice)
         {
@@ -63,28 +86,55 @@ public sealed partial class ApnsClient
                 ["token"] = voice.Token,
             };
         }
-        var payload = new JsonObject
+        JsonObject aps;
+        if (page.Kind == PageKind.Update)
         {
-            ["aps"] = new JsonObject
+            aps = new JsonObject
+            {
+                ["alert"] = alert,
+                ["category"] = PageUpdateCategory,
+                ["thread-id"] = PageCategory,
+                ["interruption-level"] = "passive",
+                ["mutable-content"] = 1,
+            };
+        }
+        else
+        {
+            aps = new JsonObject
             {
                 ["alert"] = alert,
                 ["sound"] = critical
                     ? new JsonObject { ["critical"] = 1, ["name"] = PageSound, ["volume"] = 1.0 }
                     : PageSound,
-                ["category"] = PageCategory,
+                ["category"] = page.Kind == PageKind.Page ? PageCategory : PageReplyCategory,
                 ["thread-id"] = PageCategory,
                 ["interruption-level"] = critical ? "critical" : "time-sensitive",
                 ["mutable-content"] = 1,
-            },
-            ["lfPage"] = lfPage,
-        };
+            };
+        }
+        var payload = new JsonObject { ["aps"] = aps, ["lfPage"] = lfPage };
+        var lifetime = page.Kind == PageKind.Update ? PagePush.UpdateLifetime : PagePushLifetime;
         var headers = new Dictionary<string, string>
         {
-            ["apns-expiration"] = _time.GetUtcNow().Add(PagePushLifetime).ToUnixTimeSeconds()
+            ["apns-expiration"] = _time.GetUtcNow().Add(lifetime).ToUnixTimeSeconds()
                 .ToString(CultureInfo.InvariantCulture),
+            ["apns-collapse-id"] = PageCollapseId(page.PageId),
         };
         return SendAsync(cfg, cfg.Token, cfg.BundleId, payload, "alert", "10", ct, headers);
     }
+
+    /// Fork: `lfPage.kind`, for a push that is not a page.
+    private static string? KindName(PageKind kind) => kind switch
+    {
+        PageKind.Reply => "reply",
+        PageKind.Done => "done",
+        PageKind.Update => "update",
+        _ => null,
+    };
+
+    /// Fork: a page's alert's collapse id, which its update shares, and the id of its notification
+    /// request on the device.
+    internal static string PageCollapseId(Guid pageId) => $"lfhub-page-{pageId.ToString().ToUpperInvariant()}";
 }
 
 /// <summary>
@@ -128,6 +178,20 @@ public static class PageAlertText
         var shown = string.Concat(characters.Take(cut)).TrimEnd() + "…";
         return (shown, info is null ? text : $"{text}\n{info}");
     }
+
+    /// <summary>
+    /// A page marked done, to its sender, from the person who did it: "User: ✅ Done", and what was
+    /// done: the page's message, else "Voice message", else "Your page".
+    /// </summary>
+    public static (string Title, string? Body) Done(string name, string? text, bool hadVoice) =>
+        ($"{name}: ✅ Done", string.IsNullOrEmpty(text) ? (hadVoice ? "Voice message" : "Your page") : text);
+
+    /// <summary>
+    /// A page's alert once it is done: its title after "✅ ", "✅ Dad: take 1 tab", and who did it,
+    /// "Done by User".
+    /// </summary>
+    public static (string Title, string? Body) Update(string name, string? text, string doneByName) =>
+        ($"✅ {Build(name, text, false, null).Title}", $"Done by {doneByName}");
 
     /// The characters a person sees: an emoji or an accented letter is one.
     private static List<string> Characters(string text)

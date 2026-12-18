@@ -13,6 +13,12 @@ namespace LFHub.Engine;
 /// the watch fails, so one device per person rings, as for alarms. A device that allows critical
 /// alerts gets the page as one, so it sounds through silent mode. A page may bring a voice clip,
 /// which the hub keeps for the people it went to (<see cref="TryGetVoiceClip"/>).
+/// <para>
+/// The hub keeps each page, and each reply to one, for a day (<see cref="MessageLifetime"/>). A page
+/// is open until one of the people it went to marks it done (<see cref="PageDoneAsync"/>): its sender
+/// then gets "User: ✅ Done", as loud as a page, and the page's alert, where the others got it, reads
+/// as done. A reply is never done.
+/// </para>
 /// </summary>
 public sealed partial class HubEngine
 {
@@ -45,6 +51,31 @@ public sealed partial class HubEngine
 
     private long _voiceClipOrder;
 
+    /// Fork: how long the hub keeps pages and replies, for Pager's conversations and their Done.
+    public static readonly TimeSpan MessageLifetime = TimeSpan.FromDays(1);
+
+    public enum DoneOutcome
+    {
+        /// The page is now done, by the person who asked.
+        Done,
+
+        /// Someone had marked it done already; the message says who.
+        AlreadyDone,
+
+        /// No page with that id, or it is more than a day old, or it is a reply.
+        Unknown,
+
+        /// The person who asked is not one of those it went to.
+        NotYours,
+    }
+
+    /// <param name="Message">The page as it stands after; null when it is unknown.</param>
+    public sealed record PageDone(DoneOutcome Outcome, PagerMessage? Message);
+
+    /// <param name="Me">The person who asked; null for a watch no phone names.</param>
+    /// <param name="Messages">The pages that went to or came from them, or to everyone, and the replies to those, and to and from them, oldest first.</param>
+    public sealed record PagerConversation(Guid? Me, IReadOnlyList<PagerMessage> Messages);
+
     /// The patient's people: the phones, each with whether it names a watch.
     public async Task<List<PagerPerson>> PagerPeopleAsync(Device caller)
     {
@@ -75,8 +106,17 @@ public sealed partial class HubEngine
     /// Pages <paramref name="to"/>, or with null, everyone but the sender, with a voice clip and a short
     /// message (<paramref name="text"/>, already cleaned) when they are given. The message is never logged.
     /// </summary>
+    public Task<PageOutcome> PageAsync(Device sender, Guid? to, VoiceClip? voice, string? text,
+        CancellationToken ct) =>
+        PageAsync(sender, to, voice, text, null, ct);
+
+    /// <summary>
+    /// Pages as the overload without <paramref name="about"/> does; with it, the page is a reply to that
+    /// page, which goes to one person (<paramref name="to"/>) and is never done. A reply to a page the hub
+    /// no longer has still goes, on its own.
+    /// </summary>
     public async Task<PageOutcome> PageAsync(Device sender, Guid? to, VoiceClip? voice, string? text,
-        CancellationToken ct)
+        Guid? about, CancellationToken ct)
     {
         var devices = await _store.DevicesForPatientAsync(sender.PatientId);
         var phones = Phones(devices);
@@ -97,7 +137,20 @@ public sealed partial class HubEngine
         }
 
         var held = voice is null ? null : HoldVoiceClip(voice, at);
-        var page = new PagePush(Guid.NewGuid(), fromDevice.Id, fromDevice.Name, to is null, at, held, text);
+        Guid? replyTo = null;
+        if (about is { } aboutId)
+        {
+            // A reply to a reply answers the page that began it.
+            var answered = await StoredMessageAsync(sender.PatientId, aboutId, at);
+            replyTo = answered is null ? null : answered.About ?? answered.Id;
+        }
+        var page = new PagePush(Guid.NewGuid(), fromDevice.Id, fromDevice.Name, to is null, at, held, text)
+        {
+            Kind = about is null ? PageKind.Page : PageKind.Reply,
+            About = replyTo,
+        };
+        await KeepMessageAsync(new PagerMessage(page.PageId, sender.PatientId, fromDevice.Id, fromDevice.Name, to,
+            replyTo, about is not null, text, held?.Ms, at));
         var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p, page, ct)));
         var reached = results.Count(r => r);
         if (held is null)
@@ -108,7 +161,130 @@ public sealed partial class HubEngine
                 page.PageId, sender.Id, to is null ? "everyone" : "one person", reached, targets.Count, held.Seconds);
         if (text is not null)
             _log.LogInformation("Page {Page} carried a message", page.PageId);
+        if (about is not null)
+            _log.LogInformation("Page {Page} replied to {About}", page.PageId, replyTo?.ToString() ?? "a page that is gone");
         return new PageOutcome(true, reached, targets.Count, at);
+    }
+
+    /// <summary>
+    /// Keeps a page or reply for a day. A page goes out even when it cannot be kept: it then has no
+    /// Done, and its conversation does not show it.
+    /// </summary>
+    private async Task KeepMessageAsync(PagerMessage message)
+    {
+        try
+        {
+            await _store.AddPagerMessageAsync(message, message.SentAt - MessageLifetime);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Page {Page} could not be kept: {Message}", message.Id, ex.Message);
+        }
+    }
+
+    /// The patient's page or reply, while the hub keeps it; null after a day.
+    private async Task<PagerMessage?> StoredMessageAsync(Guid patientId, Guid id, DateTime now) =>
+        await _store.PagerMessageAsync(patientId, id) is { } message && message.SentAt > now - MessageLifetime
+            ? message
+            : null;
+
+    /// <summary>
+    /// Marks page <paramref name="id"/> done, by the person of <paramref name="caller"/>, who must be one
+    /// of those it went to. Its sender gets "User: ✅ Done" as they get a page, as loud; the people it
+    /// went to get an update in place of its alert, quietly, except on the device that asked.
+    /// </summary>
+    public async Task<PageDone> PageDoneAsync(Device caller, Guid id, CancellationToken ct)
+    {
+        var devices = await _store.DevicesForPatientAsync(caller.PatientId);
+        var now = UtcNow;
+        if (await StoredMessageAsync(caller.PatientId, id, now) is not { Reply: false } page)
+            return new PageDone(DoneOutcome.Unknown, null);
+        if (PersonOf(caller, devices) is not { } me || page.FromId == me || page.To is { } to && to != me)
+            return new PageDone(DoneOutcome.NotYours, page);
+        if (page.DoneBy is not null) return new PageDone(DoneOutcome.AlreadyDone, page);
+
+        var myName = devices.FirstOrDefault(d => d.Id == me)?.Name ?? caller.Name;
+        if (!await _store.PagerMessageDoneAsync(caller.PatientId, id, me, myName, now))
+        {
+            var current = await StoredMessageAsync(caller.PatientId, id, now);
+            return new PageDone(current is null ? DoneOutcome.Unknown : DoneOutcome.AlreadyDone, current);
+        }
+        var done = page with { DoneBy = me, DoneByName = myName, DoneAt = now };
+
+        var toSender = false;
+        if (devices.FirstOrDefault(d => d.Id == page.FromId) is { } sender)
+        {
+            var alert = new PagePush(Guid.NewGuid(), me, myName, false, now, null, page.Text)
+            {
+                Kind = PageKind.Done,
+                About = page.Id,
+                HadVoice = page.VoiceMs is not null,
+            };
+            toSender = await PagePersonAsync(sender, alert, ct);
+        }
+
+        var phones = Phones(devices);
+        var people = page.To is { } one ? phones.Where(p => p.Id == one) : phones.Where(p => p.Id != page.FromId);
+        foreach (var person in people)
+        {
+            var update = new PagePush(page.Id, page.FromId, page.FromName, page.To is null, now, null, page.Text)
+            {
+                Kind = PageKind.Update,
+                About = page.Id,
+                DoneBy = me,
+                DoneByName = person.Id == me ? "you" : myName,
+            };
+            await UpdatePersonAsync(person, update, caller.Id, ct);
+        }
+        _log.LogInformation("Page {Page} done by {Device}; its sender {Reached}", page.Id, caller.Id,
+            toSender ? "was told" : "could not be told");
+        return new PageDone(DoneOutcome.Done, done);
+    }
+
+    /// <summary>
+    /// The page's update, where the person got the page: their watch, else their phone, as
+    /// <see cref="PagePersonAsync"/> sends it; not to <paramref name="skip"/>, the device that marked it
+    /// done, which dismissed the alert itself.
+    /// </summary>
+    private async Task UpdatePersonAsync(Device phone, PagePush update, Guid skip, CancellationToken ct)
+    {
+        try
+        {
+            if (await LinkedWatchAsync(phone) is { Apns: { } watchApns } watch)
+            {
+                if (watch.Id == skip) return;
+                var toWatch = await _apns.SendPageAsync(watchApns, update, false, ct);
+                await TrackPushAsync(watch.Id, toWatch, PushKind.Device);
+                NoteWatchToken(watch, watchApns, toWatch);
+                if (toWatch.Delivered) return;
+            }
+            if (phone.Id == skip || phone.Apns is not { } apns) return;
+            var toPhone = await _apns.SendPageAsync(apns, update, false, ct);
+            await TrackPushAsync(phone.Id, toPhone, PushKind.Device);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("The update of page {Page} to {Device} failed: {Message}", update.PageId, phone.Id,
+                ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The pages and replies of the last day that concern the person of <paramref name="caller"/>: the
+    /// pages they sent, or that went to them or to everyone, the replies to those pages, and the replies
+    /// they sent or got.
+    /// </summary>
+    public async Task<PagerConversation> PagerConversationAsync(Device caller)
+    {
+        var devices = await _store.DevicesForPatientAsync(caller.PatientId);
+        if (PersonOf(caller, devices) is not { } me) return new PagerConversation(null, []);
+        var all = await _store.PagerMessagesAsync(caller.PatientId, UtcNow - MessageLifetime);
+        var pages = all.Where(m => !m.Reply && (m.FromId == me || m.To == me || m.To is null))
+            .Select(m => m.Id).ToHashSet();
+        var mine = all.Where(m => m.Reply
+            ? m.About is { } a && pages.Contains(a) || m.FromId == me || m.To == me
+            : pages.Contains(m.Id)).ToList();
+        return new PagerConversation(me, mine);
     }
 
     /// <summary>

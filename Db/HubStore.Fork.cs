@@ -8,6 +8,121 @@ namespace LFHub.Db;
 public sealed partial class HubStore
 {
     /// <summary>
+    /// Fork: the fork's own tables, made if they are missing as the migrations finish, under their
+    /// lock (<see cref="Migrate(int)"/>), rather than as migrations, so the schema version stays
+    /// upstream's and upstream's next migration still runs. Pager's pages and replies, for a day;
+    /// their messages sealed as the hub's other secrets are.
+    /// </summary>
+    private static void MigrateFork(NpgsqlConnection conn)
+    {
+        using var cmd = new NpgsqlCommand(
+            """
+            CREATE TABLE IF NOT EXISTS lfhub.pager_messages (
+                id            UUID PRIMARY KEY,
+                patient_id    UUID NOT NULL REFERENCES lfhub.patients(id) ON DELETE CASCADE,
+                from_id       UUID NOT NULL,
+                from_name     TEXT NOT NULL,
+                to_id         UUID,
+                about         UUID,
+                reply         BOOLEAN NOT NULL DEFAULT false,
+                text_sealed   TEXT,
+                voice_ms      INT,
+                sent_at       TIMESTAMPTZ NOT NULL,
+                done_by       UUID,
+                done_by_name  TEXT,
+                done_at       TIMESTAMPTZ
+            );
+            CREATE INDEX IF NOT EXISTS pager_messages_patient_sent ON lfhub.pager_messages (patient_id, sent_at);
+            """, conn);
+        cmd.ExecuteNonQuery();
+    }
+
+    private const string PagerMessageColumns =
+        "id, patient_id, from_id, from_name, to_id, about, reply, text_sealed, voice_ms, sent_at, done_by, " +
+        "done_by_name, done_at";
+
+    public async Task AddPagerMessageAsync(PagerMessage message, DateTime keepSince)
+    {
+        await using (var purge = _ds.CreateCommand(
+                         "DELETE FROM lfhub.pager_messages WHERE patient_id = @p AND sent_at < @since"))
+        {
+            purge.Parameters.AddWithValue("p", message.PatientId);
+            purge.Parameters.Add(new NpgsqlParameter("since", NpgsqlDbType.TimestampTz) { Value = keepSince });
+            await purge.ExecuteNonQueryAsync();
+        }
+        await using var cmd = _ds.CreateCommand(
+            $"INSERT INTO lfhub.pager_messages ({PagerMessageColumns}) " +
+            "VALUES (@id, @p, @f, @fn, @to, @about, @reply, @text, @voice, @at, NULL, NULL, NULL)");
+        cmd.Parameters.AddWithValue("id", message.Id);
+        cmd.Parameters.AddWithValue("p", message.PatientId);
+        cmd.Parameters.AddWithValue("f", message.FromId);
+        cmd.Parameters.AddWithValue("fn", message.FromName);
+        cmd.Parameters.Add(new NpgsqlParameter("to", NpgsqlDbType.Uuid) { Value = (object?)message.To ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("about", NpgsqlDbType.Uuid) { Value = (object?)message.About ?? DBNull.Value });
+        cmd.Parameters.AddWithValue("reply", message.Reply);
+        cmd.Parameters.Add(new NpgsqlParameter("text", NpgsqlDbType.Text)
+        {
+            Value = message.Text is { } text ? _box.Seal(text) : DBNull.Value,
+        });
+        cmd.Parameters.Add(new NpgsqlParameter("voice", NpgsqlDbType.Integer) { Value = (object?)message.VoiceMs ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = message.SentAt });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<List<PagerMessage>> PagerMessagesAsync(Guid patientId, DateTime since)
+    {
+        await using var cmd = _ds.CreateCommand(
+            $"SELECT {PagerMessageColumns} FROM lfhub.pager_messages WHERE patient_id = @p AND sent_at > @since " +
+            "ORDER BY sent_at, id");
+        cmd.Parameters.AddWithValue("p", patientId);
+        cmd.Parameters.Add(new NpgsqlParameter("since", NpgsqlDbType.TimestampTz) { Value = since });
+        await using var r = await cmd.ExecuteReaderAsync();
+        var messages = new List<PagerMessage>();
+        while (await r.ReadAsync()) messages.Add(ReadPagerMessage(r));
+        return messages;
+    }
+
+    public async Task<PagerMessage?> PagerMessageAsync(Guid patientId, Guid id)
+    {
+        await using var cmd = _ds.CreateCommand(
+            $"SELECT {PagerMessageColumns} FROM lfhub.pager_messages WHERE patient_id = @p AND id = @id");
+        cmd.Parameters.AddWithValue("p", patientId);
+        cmd.Parameters.AddWithValue("id", id);
+        await using var r = await cmd.ExecuteReaderAsync();
+        return await r.ReadAsync() ? ReadPagerMessage(r) : null;
+    }
+
+    public async Task<bool> PagerMessageDoneAsync(Guid patientId, Guid id, Guid by, string byName, DateTime at)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "UPDATE lfhub.pager_messages SET done_by = @by, done_by_name = @n, done_at = @at " +
+            "WHERE patient_id = @p AND id = @id AND NOT reply AND done_by IS NULL");
+        cmd.Parameters.AddWithValue("by", by);
+        cmd.Parameters.AddWithValue("n", byName);
+        cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = at });
+        cmd.Parameters.AddWithValue("p", patientId);
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteNonQueryAsync() == 1;
+    }
+
+    /// A page or reply, its message opened; a message that does not open under the current master
+    /// key reads as none.
+    private PagerMessage ReadPagerMessage(NpgsqlDataReader r) => new(
+        r.GetGuid(0),
+        r.GetGuid(1),
+        r.GetGuid(2),
+        r.GetString(3),
+        r.IsDBNull(4) ? null : r.GetGuid(4),
+        r.IsDBNull(5) ? null : r.GetGuid(5),
+        r.GetBoolean(6),
+        r.IsDBNull(7) ? null : OpenOrNull(r.GetString(7), "Pager message", r.GetGuid(0)),
+        r.IsDBNull(8) ? null : r.GetInt32(8),
+        r.GetDateTime(9),
+        r.IsDBNull(10) ? null : r.GetGuid(10),
+        r.IsDBNull(11) ? null : r.GetString(11),
+        r.IsDBNull(12) ? null : r.GetDateTime(12));
+
+    /// <summary>
     /// Fork: adds the snooze to the <c>WatchSnoozes</c> of the device's alarm state, as
     /// System.Text.Json's defaults write <see cref="LFHub.Engine.Alarms.AlarmState"/>, and moves the
     /// alarm revision, so an alarm check that read the state before it is not saved.
