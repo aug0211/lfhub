@@ -436,16 +436,25 @@ public static partial class HubApi
                 .Select(m => new MacEntry(m.Id, m.ClaimedBy, m.ClaimedByName)).ToList()));
         });
 
-        v1.MapPost("/devices/{deviceId:guid}/claim", async (Guid deviceId, HttpContext ctx, HubStore store,
-            ILogger<HubEngine> log) =>
+        // With ?ownUser=true, for testing, the Mac is claimed by itself: a user of its own, "Test" until
+        // renamed, which pages and is paged apart from whoever claimed it before.
+        v1.MapPost("/devices/{deviceId:guid}/claim", async (Guid deviceId, bool? ownUser, HttpContext ctx,
+            HubStore store, ILogger<HubEngine> log) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             var devices = await store.DevicesForPatientAsync(device.PatientId);
-            var (check, mac) = HubEngine.CheckMacClaim(device, deviceId, devices, release: false);
+            var own = ownUser == true;
+            var (check, mac) = HubEngine.CheckMacClaim(device, deviceId, devices, release: false, ownUser: own);
             if (ClaimProblem(check, mac) is { } problem) return problem;
-            await store.MergeSettingsAsync(deviceId,
-                new System.Text.Json.Nodes.JsonObject { [HubEngine.ClaimedByKey] = device.Id.ToString() });
-            log.LogInformation("Mac {Mac} claimed by {Device}", deviceId, device.Id);
+            var settings = new System.Text.Json.Nodes.JsonObject
+            {
+                [HubEngine.ClaimedByKey] = own ? deviceId.ToString() : device.Id.ToString(),
+            };
+            if (own && !HubEngine.HasUserName(devices.First(d => d.Id == deviceId)))
+                settings[HubEngine.UserNameKey] = "Test";
+            await store.MergeSettingsAsync(deviceId, settings);
+            if (own) log.LogInformation("Mac {Mac} made a user of its own by {Device}", deviceId, device.Id);
+            else log.LogInformation("Mac {Mac} claimed by {Device}", deviceId, device.Id);
             var claimed = HubEngine.MacClaims(await store.DevicesForPatientAsync(device.PatientId))
                 .First(m => m.Id == deviceId);
             return Results.Ok(new MacEntry(claimed.Id, claimed.ClaimedBy, claimed.ClaimedByName));
@@ -474,6 +483,8 @@ public static partial class HubApi
         HubEngine.ClaimCheck.NotAPerson => Results.Problem("claim a Mac from an iPhone", statusCode: 403),
         HubEngine.ClaimCheck.ClaimedByAnother => Results.Problem(
             $"{mac?.ClaimedByName ?? "someone"} claimed this Mac; they or an admin release it first", statusCode: 409),
+        HubEngine.ClaimCheck.NotTheMacOrAnAdmin => Results.Problem(
+            "only the Mac itself, or an admin, makes it a user of its own", statusCode: 403),
         _ => Results.Problem("only the person who claimed this Mac, or an admin, releases it", statusCode: 403),
     };
 

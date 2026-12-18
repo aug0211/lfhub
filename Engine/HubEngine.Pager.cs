@@ -559,11 +559,12 @@ public sealed partial class HubEngine
         }
     }
 
-    /// The devices that are people: not a watch any device names, nor a watch app's, nor a Mac.
+    /// The devices that are people: not a watch any device names, nor a watch app's, nor a Mac, but
+    /// for a Mac that is a user of its own, for testing (<see cref="IsOwnUser"/>).
     private static List<Device> Phones(List<Device> devices)
     {
         var watches = devices.Select(NamedWatch).OfType<Guid>().ToHashSet();
-        return devices.Where(d => !watches.Contains(d.Id) && !IsWatchApp(d) && !IsMac(d)).ToList();
+        return devices.Where(d => !watches.Contains(d.Id) && !IsWatchApp(d) && (!IsMac(d) || IsOwnUser(d))).ToList();
     }
 
     /// <summary>
@@ -574,7 +575,11 @@ public sealed partial class HubEngine
     {
         if (devices.FirstOrDefault(d => NamedWatch(d) == device.Id) is { } phone) return phone.Id;
         if (IsMac(device))
-            return ClaimedBy(device) is { } owner && Phones(devices).Any(p => p.Id == owner) ? owner : null;
+        {
+            return ClaimedBy(device) is { } owner && (owner == device.Id || Phones(devices).Any(p => p.Id == owner))
+                ? owner
+                : null;
+        }
         return IsWatchApp(device) ? null : device.Id;
     }
 

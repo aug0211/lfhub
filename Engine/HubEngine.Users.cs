@@ -58,6 +58,11 @@ public sealed partial class HubEngine
             ? name
             : PageAlertText.ShortName(phone.Name);
 
+    /// The user has a name of their own, not the one from their phone's.
+    internal static bool HasUserName(Device phone) =>
+        phone.Settings[UserNameKey] is JsonValue value && value.TryGetValue<string>(out var name)
+        && !string.IsNullOrWhiteSpace(name);
+
     private static DeviceKind KindOf(Device device, List<Device> devices) =>
         IsMac(device) ? DeviceKind.Mac
         : IsWatchApp(device) || devices.Any(d => NamedWatch(d) == device.Id) ? DeviceKind.Watch
