@@ -308,6 +308,26 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         Assert.Single(_apns.Pages, p => p.Page.Kind == PageKind.Reaction);
     }
 
+    /// Fork: 👍 or 👎 from the person a page went to answers it: it is done, by them, and its sender gets
+    /// a Done with the answer. From its sender it is only a tapback.
+    [Fact]
+    public async Task Answer_FromThePersonItWentTo_IsDoneWithIt()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("User");
+        var id = await PageAsync(sender.Key, person.Id.ToString(), "feel low?");
+        Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(person.Key, id, "👍")).StatusCode);
+        var (_, done, _) = Assert.Single(_apns.Pages, p => p.Token == sender.Token && p.Page.Kind == PageKind.Done);
+        Assert.Equal("👍", done.Emoji);
+        Assert.Equal(id, done.About);
+        Assert.Equal(person.Id, Message(await MessagesAsync(sender.Key), id)!["doneBy"]!.GetValue<Guid>());
+
+        var other = await PageAsync(sender.Key, person.Id.ToString(), "Running hard?");
+        Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(sender.Key, other, "👎")).StatusCode);
+        Assert.Null(Message(await MessagesAsync(sender.Key), other)!["doneBy"]);
+        Assert.Single(_apns.Pages, p => p.Token == person.Token && p.Page.Kind == PageKind.Reaction);
+    }
+
     [Fact]
     public async Task Tapback_OnOnesOwn_TellsWhomItWentTo()
     {

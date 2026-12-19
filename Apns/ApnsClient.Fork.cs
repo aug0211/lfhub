@@ -40,6 +40,10 @@ public sealed partial class ApnsClient
     /// open: ✅ Done, which closes it, then Reply…, and Clear on an iPhone.
     internal const string PageAnswerCategory = "lfhub-answer";
 
+    /// Fork: the notification category of a question, as "feel low?", and of a reply or a tapback about
+    /// one still open, to one it went to: 👍 Yes and 👎 No, a Quick Reply, then Reply….
+    internal const string PageQuestionCategory = "lfhub-question";
+
     /// Fork: the notification category of an ask open until someone takes it: I'm on it, then Reply.
     internal const string PageAskCategory = "lfhub-ask";
 
@@ -65,9 +69,9 @@ public sealed partial class ApnsClient
     {
         var (title, body) = page.Kind switch
         {
-            PageKind.Done => PageAlertText.Done(page.FromName, page.Text, page.HadVoice, page.UntilTaken),
+            PageKind.Done => PageAlertText.Done(page.FromName, page.Text, page.HadVoice, page.UntilTaken, page.Emoji),
             PageKind.Update => PageAlertText.Update(page.FromName, page.Text, page.DoneByName ?? "someone",
-                page.UntilTaken),
+                page.UntilTaken, page.Emoji),
             PageKind.Cancel => page.Ended switch
             {
                 PageEnd.Expired => PageAlertText.Expired(page.FromName, page.Text),
@@ -175,11 +179,14 @@ public sealed partial class ApnsClient
     internal static string PageCategoryOf(PagePush page) => page.Kind switch
     {
         PageKind.Update or PageKind.Cancel => PageUpdateCategory,
-        PageKind.Page => page.UntilTaken ? PageAskCategory : PageCategory,
+        PageKind.Page => page.UntilTaken ? PageAskCategory
+            : PageAlertText.IsQuestion(page.Text) ? PageQuestionCategory
+            : PageCategory,
         _ => page.OnOpenPage switch
         {
             OpenPageRole.Recipient => PageCategory,
             OpenPageRole.AskRecipient => PageAskCategory,
+            OpenPageRole.QuestionRecipient => PageQuestionCategory,
             OpenPageRole.Sender => PageAnswerCategory,
             _ => PageReplyCategory,
         },
@@ -256,8 +263,8 @@ public static class PageAlertText
         var verb = emoji switch
         {
             "❤️" => "Loved",
-            "👍" => "Liked",
-            "👎" => "Disliked",
+            "👍" => IsQuestion(text) ? "👍 Yes to" : "👍 Liked",
+            "👎" => IsQuestion(text) ? "👎 No to" : "👎 Disliked",
             "😂" => "Laughed at",
             "‼️" => "Emphasized",
             "❓" => "❓ Asked about",
@@ -268,9 +275,16 @@ public static class PageAlertText
         return (name, $"{verb} {what}");
     }
 
-    public static (string Title, string? Body) Done(string name, string? text, bool hadVoice, bool untilTaken = false) =>
-        (untilTaken ? $"{name} is on it" : $"{name}: ✅ Done",
+    public static (string Title, string? Body) Done(string name, string? text, bool hadVoice, bool untilTaken = false,
+        string? answer = null) =>
+        (untilTaken ? $"{name} is on it" : answer is not null ? $"{name}: {Answered(answer)}" : $"{name}: ✅ Done",
             string.IsNullOrEmpty(text) ? (hadVoice ? "Voice message" : "Your page") : text);
+
+    /// <summary>Fork: a question, as "feel low?", which 👍 Yes and 👎 No answer: its message ends with "?".</summary>
+    public static bool IsQuestion(string? text) => text?.TrimEnd().EndsWith('?') == true;
+
+    /// <summary>Fork: an answer as its alert says it: "👍 Yes", "👎 No".</summary>
+    public static string Answered(string answer) => answer == "👎" ? "👎 No" : $"{answer} Yes";
 
     /// <summary>
     /// A page's alert with the lines that follow its message: the person's newest reading, "BG 68 ↓
@@ -314,9 +328,13 @@ public static class PageAlertText
     /// "Done by User".
     /// </summary>
     public static (string Title, string? Body) Update(string name, string? text, string doneByName,
-        bool untilTaken = false) =>
-        ($"✅ {Build(name, text, false, null).Title}",
-            !untilTaken ? $"Done by {doneByName}" : doneByName == "you" ? "You're on it" : $"{doneByName} is on it");
+        bool untilTaken = false, string? answer = null) =>
+        ($"{answer ?? "✅"} {Build(name, text, false, null).Title}",
+            untilTaken ? (doneByName == "you" ? "You're on it" : $"{doneByName} is on it")
+            : answer is not null ? (doneByName == "you" ? $"You said {Said(answer)}" : $"{doneByName} said {Said(answer)}")
+            : $"Done by {doneByName}");
+
+    private static string Said(string answer) => answer == "👎" ? "no" : "yes";
 
     /// <summary>
     /// A person's name on Pager: the part of their phone's name before a possessive, "Dad" from

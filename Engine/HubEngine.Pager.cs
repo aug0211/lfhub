@@ -398,10 +398,18 @@ public sealed partial class HubEngine
             : null;
 
     /// <summary>
-    /// Fork: Pager's tapbacks, on any message: ✅, which marks an open page done, and ❓, which nudges,
-    /// as loud as a page: whoever sent it, or, on one's own, those it went to.
+    /// Fork: Pager's tapbacks, on any message: ✅, which marks an open page done; ❓, which nudges, as
+    /// loud as a page: whoever sent it, or, on one's own, those it went to; and 👍 and 👎, yes and no,
+    /// which answer an open page from one it went to, as Done does (<see cref="Answers"/>).
     /// </summary>
-    public static readonly IReadOnlyList<string> Tapbacks = ["✅", "❓"];
+    public static readonly IReadOnlyList<string> Tapbacks = ["✅", "❓", "👍", "👎"];
+
+    /// <summary>
+    /// Fork: the tapbacks that answer a page, yes or no, as "feel low?" asks: from one of the people an
+    /// open page went to, one marks it done with the answer, and its sender is told it as loud as a
+    /// Done, "User: 👍 Yes". Not on an ask, which only taking it ends.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Answers = ["👍", "👎"];
 
     /// <summary>The tapback <paramref name="raw"/> is, its variation selector or not; null for none.</summary>
     public static string? Tapback(string raw)
@@ -440,6 +448,11 @@ public sealed partial class HubEngine
         {
             if (message.FromId != me) await PageDoneAsync(caller, id, ct);
             else _ = await DoneBySenderAsync(caller, message, me, myName, devices, now, ct);
+            return ReactOutcome.Reacted;
+        }
+        if (Answers.Contains(emoji) && message.IsOpen(now) && message.FromId != me && !message.UntilTaken)
+        {
+            await PageDoneAsync(caller, id, emoji, ct);
             return ReactOutcome.Reacted;
         }
 
@@ -497,6 +510,7 @@ public sealed partial class HubEngine
         : page.FromId == person ? OpenPageRole.Sender
         : page.To is { } to && to != person ? OpenPageRole.None
         : page.UntilTaken ? OpenPageRole.AskRecipient
+        : PageAlertText.IsQuestion(page.Text) ? OpenPageRole.QuestionRecipient
         : OpenPageRole.Recipient;
 
     /// Why a page could not be marked done after all, as the hub has it now.
@@ -514,7 +528,15 @@ public sealed partial class HubEngine
     /// went to get an update in place of its alert, quietly, except on the device that asked. Fork: its
     /// sender may close it too, as with ✅ on it (from the ✅ Done on a reply's alert).
     /// </summary>
-    public async Task<PageDone> PageDoneAsync(Device caller, Guid id, CancellationToken ct)
+    public Task<PageDone> PageDoneAsync(Device caller, Guid id, CancellationToken ct) =>
+        PageDoneAsync(caller, id, null, ct);
+
+    /// <summary>
+    /// Marks page <paramref name="id"/> done as the overload without <paramref name="answer"/> does.
+    /// Fork: with it, 👍 or 👎 (<see cref="Answers"/>), the page is answered yes or no, and its sender's
+    /// Done and the others' updates say so.
+    /// </summary>
+    public async Task<PageDone> PageDoneAsync(Device caller, Guid id, string? answer, CancellationToken ct)
     {
         var devices = await _store.DevicesForPatientAsync(caller.PatientId);
         var now = UtcNow;
@@ -552,6 +574,7 @@ public sealed partial class HubEngine
                 About = page.Id,
                 HadVoice = page.VoiceMs is not null,
                 UntilTaken = page.UntilTaken,
+                Emoji = answer,
             };
             toSender = await PagePersonAsync(sender, alert, devices, ct);
         }
@@ -567,6 +590,7 @@ public sealed partial class HubEngine
                 DoneBy = me,
                 DoneByName = person.Id == me ? "you" : myName,
                 UntilTaken = page.UntilTaken,
+                Emoji = answer,
             };
             await UpdatePersonAsync(person, update, caller.Id, devices, ct);
         }

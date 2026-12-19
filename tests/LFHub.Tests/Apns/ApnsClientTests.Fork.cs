@@ -155,6 +155,7 @@ public sealed partial class ApnsClientTests
     [InlineData(PageKind.Reply, OpenPageRole.Sender, "lfhub-answer")]
     [InlineData(PageKind.Reply, OpenPageRole.Recipient, "lfhub-page")]
     [InlineData(PageKind.Reply, OpenPageRole.AskRecipient, "lfhub-ask")]
+    [InlineData(PageKind.Reply, OpenPageRole.QuestionRecipient, "lfhub-question")]
     [InlineData(PageKind.Reply, OpenPageRole.None, "lfhub-reply")]
     [InlineData(PageKind.Reaction, OpenPageRole.Sender, "lfhub-answer")]
     [InlineData(PageKind.Reaction, OpenPageRole.None, "lfhub-reply")]
@@ -171,6 +172,21 @@ public sealed partial class ApnsClientTests
         };
         var payload = await PagePayloadAsync(push);
         Assert.Equal(category, payload["aps"]!["category"]!.GetValue<string>());
+    }
+
+    /// Fork: a question, as "feel low?", offers 👍 Yes and 👎 No; its answer reaches its sender as a Done
+    /// that says it, and the others' updates too.
+    [Fact]
+    public async Task Question_IsAnsweredYesOrNo()
+    {
+        var question = await PagePayloadAsync(Page(false) with { Text = "feel low?" });
+        Assert.Equal("lfhub-question", question["aps"]!["category"]!.GetValue<string>());
+
+        Assert.Equal(("User: 👍 Yes", "feel low?"), PageAlertText.Done("User", "feel low?", false, false, "👍"));
+        Assert.Equal(("👎 Dad: feel low?", "User said no"), PageAlertText.Update("Dad", "feel low?", "User", false, "👎"));
+        Assert.Equal(("👍 Dad: feel low?", "You said yes"), PageAlertText.Update("Dad", "feel low?", "you", false, "👍"));
+        Assert.Equal(("User", "👍 Yes to “feel low?”"), PageAlertText.Reaction("User", "feel low?", "👍", false));
+        Assert.Equal(("User", "👍 Liked “1 tab”"), PageAlertText.Reaction("User", "1 tab", "👍", false));
     }
 
     /// Fork: a page marked done reaches its sender, from the person who did it, as loud as a page.

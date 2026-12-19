@@ -65,6 +65,9 @@ public enum OpenPageRole
     /// One of the people an ask went to, open until someone takes it: I'm on it, as on its own alert.
     AskRecipient,
 
+    /// One of the people a question went to, as "feel low?": 👍 Yes and 👎 No, as on its own alert.
+    QuestionRecipient,
+
     /// The page's sender: ✅ Done, which closes it, then Reply….
     Sender,
 }
@@ -105,7 +108,9 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
 
     public string? DoneByName { get; init; }
 
-    /// <see cref="PageKind.Reaction"/>: the tapback, one of <c>HubEngine.Tapbacks</c>.
+    /// <see cref="PageKind.Reaction"/>: the tapback, one of <c>HubEngine.Tapbacks</c>. Fork: a
+    /// <see cref="PageKind.Done"/> or an <see cref="PageKind.Update"/>: the answer, 👍 or 👎, of a page
+    /// answered yes or no (<c>HubEngine.Answers</c>); null for one marked done.
     public string? Emoji { get; init; }
 
     /// <see cref="PageKind.Reaction"/>: a ❓ nudge, as loud as a page.
