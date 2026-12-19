@@ -771,7 +771,7 @@ public sealed partial class HubEngine
     /// The person of <paramref name="caller"/> read these pages and replies that went to them: opened
     /// their alerts or saw them in the conversation. How many they had not read before.
     /// </summary>
-    public async Task<int> PagerReadAsync(Device caller, IReadOnlyCollection<Guid> ids)
+    public async Task<int> PagerReadAsync(Device caller, IReadOnlyCollection<Guid> ids, string? via = null)
     {
         if (ids.Count == 0) return 0;
         var devices = await _store.DevicesForPatientAsync(caller.PatientId);
@@ -779,8 +779,26 @@ public sealed partial class HubEngine
         await ReceiptsForWhatTheySeeAsync(caller, me, ids, devices);
         var read = await _store.PagerReadAsync(caller.PatientId, me, ids, UtcNow);
         if (read > 0) PagerChanged(caller.PatientId);
+        // Fork: which device read what, and how (ReadVia), so a read that came too soon can be traced.
+        if (read > 0)
+            _log.LogInformation("Pager read on {Device}, {Via}: {Read} of {Pages}", caller.Id, ReadVia(via), read,
+                string.Join(",", ids.Take(5)));
         return read;
     }
+
+    /// <summary>
+    /// Fork: how a device says its person read a page: "chat", in the conversation on screen; "opened",
+    /// its alert opened; "alert", a watch's alert shown in full; anything else, "other". Only these
+    /// words are logged.
+    /// </summary>
+    internal static string ReadVia(string? via) => via switch
+    {
+        "chat" => "chat",
+        "opened" => "opened",
+        "alert" => "alert",
+        null => "unsaid",
+        _ => "other",
+    };
 
     /// <summary>
     /// Fork: a message the person sees in a chat of theirs that did not go to them, as a Quick Reply to

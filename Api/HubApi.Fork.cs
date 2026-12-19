@@ -64,8 +64,11 @@ public sealed record PagerReceiptEntry(Guid Person, string Name, long? Delivered
 /// <summary>Fork: GET /v1/pager/changes: the patient's last change to Pager.</summary>
 public sealed record PagerChangeResponse(long Change);
 
-/// <summary>Fork: POST /v1/pager/read: pages and replies to the device's person that they read.</summary>
-public sealed record PagerReadRequest(IReadOnlyList<Guid>? Ids);
+/// <summary>
+/// Fork: POST /v1/pager/read: pages and replies to the device's person that they read, and how they read
+/// them (HubEngine.ReadVia), for the log; no "via" from older apps.
+/// </summary>
+public sealed record PagerReadRequest(IReadOnlyList<Guid>? Ids, string? Via = null);
 
 /// <summary>Fork: a Mac of the patient's, in GET /v1/devices/macs: the person who claimed it, if anyone.</summary>
 /// <param name="ClaimedBy">The phone of the person who claimed it; null while no one has.</param>
@@ -442,7 +445,7 @@ public static partial class HubApi
             if (!reads.TryTake(device.Id)) return TooManyRequests(ctx, "too many requests");
             if (req.Ids is not { Count: > 0 and <= MaxReadIds } ids)
                 return Results.Problem($"ids: one to {MaxReadIds} pages", statusCode: 400);
-            await engine.PagerReadAsync(device, ids.Distinct().ToList());
+            await engine.PagerReadAsync(device, ids.Distinct().ToList(), req.Via);
             return Results.NoContent();
         });
 
