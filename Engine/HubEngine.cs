@@ -539,6 +539,7 @@ public sealed partial class HubEngine : BackgroundService
 
         var fresh = reading is { } r && UtcNow - r.At < StaleAfter;
         var desired = fresh ? BadgeValue(reading!.Value.Mgdl, mmol) : 0;
+        if (await PagerBadgeAsync(device) is { } unread) desired = unread; // Fork: or the person's unread pages
         if (desired == device.LastBadge) return;
         if (device.LastPushStatus is { } s && s != "200" && !PushResult.IsTransportStatus(s) &&
             device.LastPushAt is { } at && UtcNow - at < FailedPushBackoff)

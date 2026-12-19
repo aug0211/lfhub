@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Threading.Channels;
 using System.Text;
+using System.Text.Json.Nodes;
 using LFHub.Apns;
 using LFHub.Db;
 
@@ -607,6 +608,79 @@ public sealed partial class HubEngine
     {
         var change = NotePagerChange(patientId);
         if (_runtimes.TryGetValue(patientId, out var rt)) rt.State.KeepPagerPart(change);
+        PagerBadgesSoon(patientId);
+    }
+
+    /// <summary>
+    /// Fork: the client setting in which a phone or a Mac says what its app's badge shows:
+    /// <see cref="PagerBadgeShows"/>, its person's unread pages; anything else, or nothing, BG.
+    /// </summary>
+    internal const string BadgeShowsKey = "lfBadge";
+
+    internal const string PagerBadgeShows = "pager";
+
+    /// The patients with a device whose badge shows unread pages, as the checks found them.
+    private readonly ConcurrentDictionary<Guid, bool> _pagerBadgePatients = new();
+
+    private readonly Lock _pagerBadgesLock = new();
+    private Task _pagerBadges = Task.CompletedTask;
+
+    private static bool ShowsPagerBadge(Device device) =>
+        device.ClientSettings[BadgeShowsKey] is JsonValue value && value.TryGetValue<string>(out var shows)
+        && shows == PagerBadgeShows;
+
+    /// <summary>
+    /// Fork: the badge of a device whose app shows its person's unread pages
+    /// (<see cref="BadgeShowsKey"/>), in place of BG: the pages and replies of the last day in their
+    /// chats, from others, that they have not read, a page its sender canceled aside. Null for a device
+    /// whose badge shows BG.
+    /// </summary>
+    private async Task<int?> PagerBadgeAsync(Device device)
+    {
+        if (!ShowsPagerBadge(device)) return null;
+        _pagerBadgePatients[device.PatientId] = true;
+        var conversation = await PagerConversationAsync(device);
+        if (conversation.Me is not { } me) return 0;
+        var read = (conversation.Receipts ?? []).Where(r => r.PersonId == me && r.ReadAt is not null)
+            .Select(r => r.PageId).ToHashSet();
+        return conversation.Messages.Count(m => m.FromId != me && m.CanceledAt is null && !read.Contains(m.Id));
+    }
+
+    /// <summary>
+    /// Fork: on a change to Pager, the badges that show unread pages follow at once rather than at the
+    /// next check, one patient's after another's, so a device's never go out of order.
+    /// </summary>
+    private void PagerBadgesSoon(Guid patientId)
+    {
+        if (!_pagerBadgePatients.ContainsKey(patientId)) return;
+        lock (_pagerBadgesLock)
+        {
+            var before = _pagerBadges;
+            _pagerBadges = Task.Run(() => UpdatePagerBadgesAsync(before, patientId));
+        }
+    }
+
+    private async Task UpdatePagerBadgesAsync(Task before, Guid patientId)
+    {
+        await before;
+        try
+        {
+            foreach (var device in await _store.DevicesForPatientAsync(patientId))
+            {
+                if (device.BadgeEnabled && device.Apns is not null && ShowsPagerBadge(device))
+                    await BadgeAsync(device, null, device.Mmol, CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("The unread pages badges of patient {Patient} failed: {Message}", patientId, ex.Message);
+        }
+    }
+
+    /// Fork: for tests: the unread pages badges sent on changes to Pager so far, done.
+    internal Task PagerBadgesSentAsync()
+    {
+        lock (_pagerBadgesLock) return _pagerBadges;
     }
 
     /// The patient's last change to Pager, and the people on it; 0 before the first since the hub started.
