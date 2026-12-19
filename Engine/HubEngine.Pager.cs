@@ -848,15 +848,11 @@ public sealed partial class HubEngine
 
     private async Task WaitForWatchAsync(WatchCopy copy, Device phone, PagePush page)
     {
-        try
-        {
-            await copy.Arrived.Task.WaitAsync(WatchReceiptWait, _time);
-            return;
-        }
-        catch (TimeoutException)
-        {
-            _watchesAway[copy.WatchId] = UtcNow;
-        }
+        // The receipt counts when it is in by the end of the wait, even at its very end.
+        var arrived = copy.Arrived.Task;
+        await Task.WhenAny(arrived, Task.Delay(WatchReceiptWait, _time));
+        if (arrived.IsCompleted) return;
+        _watchesAway[copy.WatchId] = UtcNow;
         try
         {
             if (!await StillWantedAsync(phone, page))
