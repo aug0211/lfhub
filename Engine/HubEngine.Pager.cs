@@ -550,9 +550,38 @@ public sealed partial class HubEngine
         if (ids.Count == 0) return 0;
         var devices = await _store.DevicesForPatientAsync(caller.PatientId);
         if (PersonOf(caller, devices) is not { } me) return 0;
+        await ReceiptsForWhatTheySeeAsync(caller, me, ids, devices);
         var read = await _store.PagerReadAsync(caller.PatientId, me, ids, UtcNow);
         if (read > 0) PagerChanged(caller.PatientId);
         return read;
+    }
+
+    /// <summary>
+    /// Fork: a message the person sees in a chat of theirs that did not go to them, as a Quick Reply to
+    /// a page to everyone goes to its sender alone, gets a receipt for them as they read it, so every
+    /// chat shows how far each person has read, as Messenger's faces do. Its token is never sent, so
+    /// only reading marks it. A failure leaves it unread for them.
+    /// </summary>
+    private async Task ReceiptsForWhatTheySeeAsync(Device caller, Guid me, IReadOnlyCollection<Guid> ids,
+        List<Device> devices)
+    {
+        try
+        {
+            var conversation = await PagerConversationAsync(caller);
+            var asked = ids.ToHashSet();
+            var theirs = (conversation.Receipts ?? []).Where(r => r.PersonId == me).Select(r => r.PageId).ToHashSet();
+            var name = UserName(devices.FirstOrDefault(d => d.Id == me) ?? caller);
+            foreach (var message in conversation.Messages.Where(m =>
+                         asked.Contains(m.Id) && m.FromId != me && !theirs.Contains(m.Id)))
+            {
+                await _store.AddPagerReceiptsAsync(message.Id,
+                    [new PagerReceiptToken(me, name, AlarmReceipts.Hash(AlarmReceipts.NewToken()))]);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Receipts for what {Device} read could not be kept: {Message}", caller.Id, ex.Message);
+        }
     }
 
     /// Marks a page read by a person who answered it; a failure only leaves it unread.
