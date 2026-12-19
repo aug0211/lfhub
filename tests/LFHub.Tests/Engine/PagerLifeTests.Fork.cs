@@ -70,6 +70,19 @@ public class PagerLifeTests
     }
 
     [Fact]
+    public async Task APageWithNoWindow_AsAnOlderAppSends_ReplacesNothing()
+    {
+        var h = new EngineHarness();
+        var sender = h.AddDevice();
+        var person = h.AddDevice();
+        await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
+        await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 2 tabs", Ct);
+
+        Assert.DoesNotContain(Sent(h), s => s.Page.Kind == PageKind.Cancel);
+        Assert.All(h.Store.PagerMessages, m => Assert.Null(m.ExpiresAt));
+    }
+
+    [Fact]
     public async Task APlainPage_ReplacesNothing()
     {
         var h = new EngineHarness();
@@ -155,9 +168,9 @@ public class PagerLifeTests
     [Fact]
     public void APageAlert_CarriesItsReadingAndWhatItReplaces_EachOnItsOwnLine()
     {
-        var alert = PageAlertText.WithLines(PageAlertText.Build("Mom", "take 2 tabs", false, null), "BG 66 ↓ -2",
+        var alert = PageAlertText.WithLines(PageAlertText.Build("Mom", "2 tabs", false, null), "BG 66 ↓ -2",
             "take 1 tab");
-        Assert.Equal("Mom: take 2 tabs", alert.Title);
+        Assert.Equal("Mom: 2 tabs", alert.Title);
         Assert.Equal("BG 66 ↓ -2\nReplaces “take 1 tab”", alert.Body);
         var expired = PageAlertText.Expired("Mom", "take 1 tab");
         Assert.Equal("⏱ Mom: take 1 tab", expired.Title);

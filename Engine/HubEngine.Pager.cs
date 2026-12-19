@@ -215,7 +215,8 @@ public sealed partial class HubEngine
         await KeepMessageAsync(new PagerMessage(page.PageId, sender.PatientId, fromDevice.Id, fromName, to,
             replyTo, about is not null, text, held?.Ms, at, ExpiresAt: expiresAt, UntilTaken: untilTaken));
         if (voice is not null) await KeepVoiceAsync(page.PageId, voice);
-        if (about is null && !untilTaken && (text is not null || held is not null))
+        // Only a page from an app that gives it a window replaces, so an older app's pages go as before.
+        if (about is null && life is { UntilTaken: false } && (text is not null || held is not null))
             page = page with { Replaces = await ReplaceOpenAsync(sender.PatientId, page, to, fromDevice.Id, devices, at, ct) };
         var receipts = await KeepReceiptsAsync(page.PageId, targets);
         var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p,
