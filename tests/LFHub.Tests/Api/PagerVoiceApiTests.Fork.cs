@@ -332,4 +332,31 @@ public sealed class PagerVoiceApiTests(PostgresFixture db) : IClassFixture<Postg
         Assert.Equal("call me", page.Text);
         Assert.NotNull(page.Voice);
     }
+
+    /// Fork: the presses a page brings, for the log, change nothing about it.
+    [Fact]
+    public async Task PageAndVoicePage_WithTheirPresses_GoAsBefore()
+    {
+        var (senderKey, personId) = await FamilyAsync();
+        Assert.Equal(HttpStatusCode.OK,
+            (await PageAsync(senderKey, new { to = personId, presses = "120x,95x,430p@-41" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,
+            (await VoiceAsync(senderKey, $"to={personId}&ms=2000&presses={Uri.EscapeDataString("2300v@-18")}", Clip()))
+            .StatusCode);
+        Assert.Equal(2, _apns.Pages.Count);
+    }
+
+    /// Fork: the presses the log keeps: their own characters only, at most 400 of them.
+    [Theory]
+    [InlineData("120x,430p@-41,2300v@-18,1800c", "120x,430p@-41,2300v@-18,1800c")]
+    [InlineData("120x\n,99p; DROP TABLE", "120x,99p")]
+    [InlineData("<>{}", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void Presses_KeepTheirOwnCharacters(string? raw, string? kept) =>
+        Assert.Equal(kept, HubApi.PagerPresses(raw));
+
+    [Fact]
+    public void Presses_KeepAtMost400Characters() =>
+        Assert.Equal(HubApi.MaxPagerPresses, HubApi.PagerPresses(new string('1', 1000))!.Length);
 }

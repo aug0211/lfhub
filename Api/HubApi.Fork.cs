@@ -10,9 +10,10 @@ public sealed record DeviceNameRequest(string? Name);
 /// <summary>
 /// Fork: POST /v1/pager/page: "all", or the id of the person to page, and a short message to go with
 /// the page, if any (<see cref="LFHub.Apns.PageAlertText"/>). With <c>About</c>, the page it answers,
-/// it is a reply, to one person.
+/// it is a reply, to one person. <c>Presses</c>: how long the device's Pager presses since its last page
+/// lasted, for the log (<see cref="HubApi.PagerPresses"/>).
 /// </summary>
-public sealed record PageRequest(string? To, string? Text = null, Guid? About = null);
+public sealed record PageRequest(string? To, string? Text = null, Guid? About = null, string? Presses = null);
 
 /// <summary>Fork: POST /v1/pager/done/{id}: who marked the page done, and when (Unix seconds).</summary>
 /// <param name="Already">Someone had marked it done before this asked.</param>
@@ -201,8 +202,8 @@ public static partial class HubApi
         MapMacs(v1);
         MapUsers(v1, time);
 
-        // A page takes a 3 second hold on the watch: a few a minute per device is plenty. Pages with
-        // and without a voice clip count together.
+        // A page takes a deliberate press of Pager's button: a few a minute per device is plenty.
+        // Pages with and without a voice clip count together.
         var pages = new SlidingWindowLimiter<Guid>(6, TimeSpan.FromMinutes(1), time);
         // Voice clip fetches, per caller and across the hub. The token is the credential, so these
         // take no device key: a family's devices fetch a few a minute.
@@ -226,9 +227,11 @@ public static partial class HubApi
                 people.Select(p => new PagerPersonEntry(p.Id, p.Name, p.Me, p.HasWatch)).ToList()));
         });
 
-        v1.MapPost("/pager/page", async (PageRequest req, HttpContext ctx, HubStore store, HubEngine engine) =>
+        v1.MapPost("/pager/page", async (PageRequest req, HttpContext ctx, HubStore store, HubEngine engine,
+            ILogger<HubEngine> log) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            LogPresses(log, device.Id, req.Presses);
             if (!pages.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages");
             if (!TryPageTarget(req.To, out var to)) return BadPageTarget();
             if (!LFHub.Apns.PageAlertText.TryClean(req.Text, out var text)) return BadPageText();
@@ -243,10 +246,12 @@ public static partial class HubApi
         });
 
         // A page with a voice clip, in one request: ?to= as for /pager/page, ?ms= the clip's length,
-        // ?text= a message, if any, and the clip itself as the body.
-        v1.MapPost("/pager/voice", async (HttpContext ctx, HubStore store, HubEngine engine) =>
+        // ?text= a message, if any, ?presses= as for /pager/page, and the clip itself as the body.
+        v1.MapPost("/pager/voice", async (HttpContext ctx, HubStore store, HubEngine engine,
+            ILogger<HubEngine> log) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            LogPresses(log, device.Id, ctx.Request.Query["presses"].ToString());
             if (!pages.TryTake(device.Id)) return TooManyRequests(ctx, "too many pages");
             if (!TryPageTarget(ctx.Request.Query["to"].ToString(), out var to)) return BadPageTarget();
             if (!LFHub.Apns.PageAlertText.TryClean(ctx.Request.Query["text"].ToString(), out var text))
@@ -786,4 +791,26 @@ public static partial class HubApi
         double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var ms) && double.IsFinite(ms)
             ? (int)Math.Clamp(Math.Round(ms, MidpointRounding.AwayFromZero), 0, MaxVoiceClipMs)
             : 0;
+
+    /// <summary>The most of a device's presses the log keeps, in characters.</summary>
+    internal const int MaxPagerPresses = 400;
+
+    /// <summary>
+    /// Fork: how long a device's Pager presses since its last page lasted, as LF sends them with a page:
+    /// "120x,430p@-41", milliseconds, then x a brush that sent nothing, p a page, v a voice message or c
+    /// one slid off, then the loudest the microphone heard, in dB. Kept to the characters they use and
+    /// <see cref="MaxPagerPresses"/> of them, for the log; null for none.
+    /// </summary>
+    internal static string? PagerPresses(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return null;
+        var kept = new string(raw.Where(c => char.IsAsciiDigit(c) || c is 'x' or 'p' or 'v' or 'c' or ',' or '@' or '-')
+            .Take(MaxPagerPresses).ToArray());
+        return kept.Length == 0 ? null : kept;
+    }
+
+    private static void LogPresses(ILogger log, Guid device, string? raw)
+    {
+        if (PagerPresses(raw) is { } presses) log.LogInformation("Pager presses on {Device}: {Presses}", device, presses);
+    }
 }
