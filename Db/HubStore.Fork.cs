@@ -35,6 +35,7 @@ public sealed partial class HubStore
             );
             CREATE INDEX IF NOT EXISTS pager_messages_patient_sent ON lfhub.pager_messages (patient_id, sent_at);
             ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS canceled_at TIMESTAMPTZ;
+            ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS voice_sealed TEXT;
             CREATE TABLE IF NOT EXISTS lfhub.pager_receipts (
                 page_id       UUID NOT NULL REFERENCES lfhub.pager_messages(id) ON DELETE CASCADE,
                 person_id     UUID NOT NULL,
@@ -92,6 +93,26 @@ public sealed partial class HubStore
         cmd.Parameters.Add(new NpgsqlParameter("voice", NpgsqlDbType.Integer) { Value = (object?)message.VoiceMs ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = message.SentAt });
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task SetPagerVoiceAsync(Guid pageId, ReadOnlyMemory<byte> audio)
+    {
+        await using var cmd = _ds.CreateCommand("UPDATE lfhub.pager_messages SET voice_sealed = @v WHERE id = @id");
+        cmd.Parameters.AddWithValue("id", pageId);
+        cmd.Parameters.Add(new NpgsqlParameter("v", NpgsqlDbType.Text)
+        {
+            Value = _box.Seal(Convert.ToBase64String(audio.Span)),
+        });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<byte[]?> PagerVoiceAsync(Guid patientId, Guid pageId)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "SELECT voice_sealed FROM lfhub.pager_messages WHERE patient_id = @p AND id = @id");
+        cmd.Parameters.AddWithValue("p", patientId);
+        cmd.Parameters.AddWithValue("id", pageId);
+        return await cmd.ExecuteScalarAsync() is string voice ? Convert.FromBase64String(_box.Open(voice)) : null;
     }
 
     public async Task<List<PagerMessage>> PagerMessagesAsync(Guid patientId, DateTime since)

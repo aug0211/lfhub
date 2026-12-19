@@ -38,6 +38,15 @@ public partial interface IHubStore
     Task<PagerMessage?> PagerMessageAsync(Guid patientId, Guid id);
 
     /// <summary>
+    /// Fork: keeps the voice clip of the page or reply <paramref name="pageId"/> with it, sealed as its
+    /// message is, for its day, so the chat plays it.
+    /// </summary>
+    Task SetPagerVoiceAsync(Guid pageId, ReadOnlyMemory<byte> audio);
+
+    /// <summary>Fork: the voice clip kept with the patient's page or reply; null for none.</summary>
+    Task<byte[]?> PagerVoiceAsync(Guid patientId, Guid pageId);
+
+    /// <summary>
     /// Fork: marks the patient's page <paramref name="id"/> done by <paramref name="by"/>, unless it is a
     /// reply, or done or canceled already; true when this marked it.
     /// </summary>
