@@ -193,7 +193,8 @@ public static partial class HubApi
     /// people paged fetch at GET /v1/pager/voice/{id} with the token their page carries. POST
     /// /v1/pager/done/{id} marks a page done (<c>HubEngine.PageDoneAsync</c>), POST /v1/pager/cancel/{id}
     /// cancels one (<c>HubEngine.PageCancelAsync</c>); GET /v1/pager/messages
-    /// lists the pages and replies of the last day that concern the device's person.
+    /// lists the pages and replies of the last day that concern the device's person, and GET
+    /// /v1/pager/messages/{id}/voice gives one's voice clip, for the chat to play.
     /// </summary>
     private static void MapPager(RouteGroupBuilder v1, TimeProvider time)
     {
@@ -214,6 +215,8 @@ public static partial class HubApi
         var reads = new SlidingWindowLimiter<Guid>(60, TimeSpan.FromMinutes(1), time);
         // Tapbacks, put on and taken off.
         var reactions = new SlidingWindowLimiter<Guid>(30, TimeSpan.FromMinutes(1), time);
+        // Voice clips played in the chat, each fetched once and kept on the device.
+        var chatClips = new SlidingWindowLimiter<Guid>(60, TimeSpan.FromMinutes(1), time);
 
         v1.MapGet("/pager/people", async (HttpContext ctx, HubStore store, HubEngine engine) =>
         {
@@ -430,6 +433,18 @@ public static partial class HubApi
             if (!Guid.TryParse(id, out var clipId)
                 || !engine.TryGetVoiceClip(clipId, ctx.Request.Headers[VoiceClipTokenHeader].ToString(), out var audio))
                 return Results.Problem("unknown or expired voice clip", statusCode: 404);
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Bytes(audio, VoiceClipContentType);
+        });
+
+        // A message's voice clip, for the chat: to a device whose person's conversation shows the
+        // message, for its day (HubEngine.PagerVoiceAsync).
+        v1.MapGet("/pager/messages/{id}/voice", async (string id, HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!chatClips.TryTake(device.Id)) return TooManyRequests(ctx, "too many voice clip requests");
+            if (!Guid.TryParse(id, out var pageId) || await engine.PagerVoiceAsync(device, pageId) is not { } audio)
+                return Results.Problem("no voice message there", statusCode: 404);
             ctx.Response.Headers.CacheControl = "no-store";
             return Results.Bytes(audio, VoiceClipContentType);
         });

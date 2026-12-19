@@ -187,6 +187,7 @@ public sealed partial class HubEngine
         };
         await KeepMessageAsync(new PagerMessage(page.PageId, sender.PatientId, fromDevice.Id, fromName, to,
             replyTo, about is not null, text, held?.Ms, at));
+        if (voice is not null) await KeepVoiceAsync(page.PageId, voice);
         var receipts = await KeepReceiptsAsync(page.PageId, targets);
         var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p,
             receipts.TryGetValue(p.Id, out var receipt) ? page with { Receipt = receipt } : page, devices, ct)));
@@ -221,6 +222,35 @@ public sealed partial class HubEngine
         {
             _log.LogWarning("Page {Page} could not be kept: {Message}", message.Id, ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Fork: keeps the page's voice clip with it for its day, so the chat plays it on any of the
+    /// devices of the people who see it (<see cref="PagerVoiceAsync"/>). The page goes out even when
+    /// its clip cannot be kept; its alert's clip comes from memory (<see cref="TryGetVoiceClip"/>).
+    /// </summary>
+    private async Task KeepVoiceAsync(Guid pageId, VoiceClip voice)
+    {
+        try
+        {
+            await _store.SetPagerVoiceAsync(pageId, voice.Audio);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("The voice clip of page {Page} could not be kept: {Message}", pageId, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Fork: the voice clip of page or reply <paramref name="id"/>, for the person of
+    /// <paramref name="caller"/> when their conversation shows it (<see cref="PagerConversationAsync"/>);
+    /// null for one they do not see, one without a clip, and after its day.
+    /// </summary>
+    public async Task<byte[]?> PagerVoiceAsync(Device caller, Guid id)
+    {
+        var conversation = await PagerConversationAsync(caller);
+        if (!conversation.Messages.Any(m => m.Id == id && m.VoiceMs is not null)) return null;
+        return await _store.PagerVoiceAsync(caller.PatientId, id);
     }
 
     /// The patient's page or reply, while the hub keeps it; null after a day.

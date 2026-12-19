@@ -117,6 +117,13 @@ public sealed class PagerVoiceApiTests(PostgresFixture db) : IClassFixture<Postg
         return await _client.SendAsync(request, Ct);
     }
 
+    private async Task<HttpResponseMessage> ChatVoiceAsync(string? key, Guid id)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/v1/pager/messages/{id}/voice");
+        if (key is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        return await _client.SendAsync(request, Ct);
+    }
+
     private PageVoice LastVoice()
     {
         var voice = _apns.Pages[^1].Page.Voice;
@@ -147,6 +154,50 @@ public sealed class PagerVoiceApiTests(PostgresFixture db) : IClassFixture<Postg
         Assert.Equal(clip, await fetched.Content.ReadAsByteArrayAsync(Ct));
         // Uppercase, as the push names it, and again: a page to everyone has several people to fetch it.
         Assert.Equal(HttpStatusCode.OK, (await FetchAsync(voice.Id.ToString().ToUpperInvariant(), voice.Token)).StatusCode);
+    }
+
+    [Fact]
+    public async Task ChatVoice_PlaysForTheSenderAndThePerson_ForADay_AndForNoOneElse()
+    {
+        var (_, senderKey) = await DeviceAsync("Sender");
+        var (personId, personKey) = await DeviceAsync("Person");
+        var (_, otherKey) = await DeviceAsync("Other");
+        await RegisterApnsAsync(personKey);
+        var clip = Clip(2000);
+        Assert.Equal(HttpStatusCode.OK, (await VoiceAsync(senderKey, $"to={personId}&ms=4000", clip)).StatusCode);
+        var pageId = _apns.Pages[^1].Page.PageId;
+
+        foreach (var key in new[] { senderKey, personKey })
+        {
+            var response = await ChatVoiceAsync(key, pageId);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("audio/mp4", response.Content.Headers.ContentType?.MediaType);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            Assert.Equal(clip, await response.Content.ReadAsByteArrayAsync(Ct));
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ChatVoiceAsync(null, pageId)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await ChatVoiceAsync(otherKey, pageId)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await ChatVoiceAsync(personKey, Guid.NewGuid())).StatusCode);
+
+        // Long after the alert's clip is gone from memory, the chat's still plays, until its day is over.
+        var voice = LastVoice();
+        _time.Advance(TimeSpan.FromHours(23));
+        Assert.Equal(HttpStatusCode.NotFound, (await FetchAsync(voice.Id.ToString(), voice.Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await ChatVoiceAsync(personKey, pageId)).StatusCode);
+        _time.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(HttpStatusCode.NotFound, (await ChatVoiceAsync(personKey, pageId)).StatusCode);
+    }
+
+    [Fact]
+    public async Task ChatVoice_IsNotFound_ForAPageWithoutOne()
+    {
+        var (senderKey, personId) = await FamilyAsync();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/pager/page");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", senderKey);
+        request.Content = JsonContent.Create(new { to = personId.ToString(), text = "take 1 tab" });
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(request, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await ChatVoiceAsync(senderKey, _apns.Pages[^1].Page.PageId)).StatusCode);
     }
 
     [Fact]

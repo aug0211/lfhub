@@ -80,6 +80,19 @@ internal sealed partial class FakeStore
         return Task.FromResult(true);
     }
 
+    /// Fork: the voice clips kept with pages, by page.
+    public Dictionary<Guid, byte[]> PagerVoices { get; } = [];
+
+    public Task SetPagerVoiceAsync(Guid pageId, ReadOnlyMemory<byte> audio)
+    {
+        if (PagerMessages.Any(m => m.Id == pageId)) PagerVoices[pageId] = audio.ToArray();
+        return Task.CompletedTask;
+    }
+
+    public Task<byte[]?> PagerVoiceAsync(Guid patientId, Guid pageId) =>
+        Task.FromResult(PagerMessages.Any(m => m.Id == pageId && m.PatientId == patientId)
+            && PagerVoices.TryGetValue(pageId, out var audio) ? audio : null);
+
     /// Fork: Pager's receipts, as lfhub.pager_receipts holds them, with each one's token hash.
     public List<(PagerReceipt Receipt, string TokenHash)> PagerReceipts { get; } = [];
 
