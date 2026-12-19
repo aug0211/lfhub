@@ -55,7 +55,12 @@ internal sealed partial class FakeStore
         PagerMessages.RemoveAll(m => m.PatientId == message.PatientId && m.SentAt < keepSince);
         PagerMessages.Add(message with
         {
-            DoneBy = null, DoneByName = null, DoneAt = null, CanceledAt = null, ReplacedBy = null, ReplacedAt = null,
+            DoneBy = null,
+            DoneByName = null,
+            DoneAt = null,
+            CanceledAt = null,
+            ReplacedBy = null,
+            ReplacedAt = null,
             ExpiredAt = null,
         });
         return Task.CompletedTask;
