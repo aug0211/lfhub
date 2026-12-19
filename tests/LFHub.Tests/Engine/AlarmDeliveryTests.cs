@@ -84,6 +84,22 @@ public class AlarmDeliveryTests
     }
 
     [Fact]
+    public async Task RepeatingAlarm_ShowsTheNewestReading_NotTheOneItFiredOn()
+    {
+        var (h, _, low) = await FiredLowAsync();
+        Assert.StartsWith("70 ", h.Apns.Alarms[0].Subtitle);
+
+        h.NextReading(66);
+        await h.TickAsync();
+        var repeat = h.Apns.Alarms[^1];
+        Assert.Equal(low.Id, repeat.AlarmId);
+        Assert.Equal(2, h.Apns.Alarms.Count);
+        Assert.StartsWith("66 ", repeat.Subtitle);
+        Assert.EndsWith("-4", repeat.Subtitle);
+        Assert.Contains("reads 70", h.Logs.Logger.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task RepeatingAlarm_IsDeliveredAgainAtTheTickNearestTheMinute()
     {
         var (h, _, low) = await FiredLowAsync();

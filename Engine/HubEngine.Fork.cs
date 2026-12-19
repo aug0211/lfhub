@@ -27,6 +27,14 @@ public sealed partial class HubEngine
         return active with { LastPushAt = now, Subtitle = AlarmEvaluator.Subtitle(data, mmol, direction) };
     }
 
+    /// <summary>
+    /// Fork: a repeat of a sounding alarm, with the BG line of the newest reading. Its first push read
+    /// the reading it fired on; a repeat minutes later, and the watch's copy of it, would otherwise
+    /// still show that one, though a newer reading has come.
+    /// </summary>
+    private static ActiveAlarm WithNewestReading(ActiveAlarm alarm, AlarmData? data, bool mmol, string? direction) =>
+        data is { BgReadings.Count: > 0 } ? alarm with { Subtitle = AlarmEvaluator.Subtitle(data, mmol, direction) } : alarm;
+
     /// Fork: the least time between two pushes to a watch complication token, so a CGM that
     /// reads every minute does not spend the watch's widget push budget five times as fast.
     private static readonly TimeSpan WatchPushGap = TimeSpan.FromMinutes(4);

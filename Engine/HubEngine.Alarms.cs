@@ -198,6 +198,7 @@ public sealed partial class HubEngine
             _log.LogInformation(
                 "Alarm {Alarm} fired on {Device}: {Type} sound={PlaySound} repeat={Repeat} phase={Phase}",
                 fire.AlarmId, device.Id, fire.Type, fire.PlaySound, fire.RepeatSound, fire.IsPhaseChange);
+            _log.LogInformation("Alarm {Alarm} on {Device} reads {Bg}", fire.AlarmId, device.Id, fire.Subtitle); // Fork
             // Muted (or day/night says no sound): LoopFollow still shows the notification
             // with the default sound, and plays no alarm sound.
             active = send = new ActiveAlarm(fire.AlarmId, $"{fire.Type.Emoji()} {fire.Title}", fire.Subtitle, fire.Body,
@@ -210,7 +211,7 @@ public sealed partial class HubEngine
         else if (RepeatDue(active, now))
         {
             // A repeating alarm is delivered again; any other alarm until the phone confirms one of its pushes.
-            active = send = active with { LastPushAt = now };
+            active = send = WithNewestReading(active with { LastPushAt = now }, alarmData, settings.Mmol, state.LatestDirection); // Fork: the newest BG, not the one it fired on
         }
         else if (RepeatForNewReading(active, alarmState, alarmData, settings.Mmol, state.LatestDirection, now) is { } again)
         {
