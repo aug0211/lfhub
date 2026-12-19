@@ -11,7 +11,9 @@ namespace LFHub.Engine;
 /// Fork: Pager. A family member pages one person or everyone, from the watch app. A person is one
 /// of the patient's phones; the watch a phone names in its client settings is part of that person.
 /// A page rings the person's watch, or the phone when there is no watch to take it or the push to
-/// the watch fails, so one device per person rings, as for alarms. A device that allows critical
+/// the watch fails, so one device per person rings, as for alarms. When the watch does not say it
+/// got the page within <see cref="WatchReceiptWait"/>, as one that is off, dead or out of reach does
+/// not, the phone gets it too (<see cref="WaitForWatchAsync"/>). A device that allows critical
 /// alerts gets the page as one, so it sounds through silent mode. A page may bring a voice clip,
 /// which the hub keeps for the people it went to (<see cref="TryGetVoiceClip"/>).
 /// <para>
@@ -378,41 +380,68 @@ public sealed partial class HubEngine
             About = page.Id,
         };
         PagerChanged(caller.PatientId);
-        var results = await Task.WhenAll(people.Select(p => PagePersonAsync(p, push, devices, ct)));
+        var results = await Task.WhenAll(people.Select(p => UpdatePersonAsync(p, push, Guid.Empty, devices, ct)));
         _log.LogInformation("Page {Page} canceled by {Device}: {Reached} of {Count} told", page.Id, caller.Id,
             results.Count(r => r), people.Count);
         return new PageCancel(CancelOutcome.Canceled, page with { CanceledAt = now });
     }
 
     /// <summary>
-    /// The page's update, where the person got the page: their watch, else their phone, as
-    /// <see cref="PagePersonAsync"/> sends it, and their Macs; not to <paramref name="skip"/>, the device
-    /// that marked it done, which dismissed the alert itself.
+    /// The page's update, or its cancel, where the person got the page: the devices of theirs it went
+    /// to, as <see cref="UpdateWatchOrPhoneAsync"/> finds them, and their Macs; not to
+    /// <paramref name="skip"/>, the device that marked it done, which dismissed the alert itself. True
+    /// when any of them took it.
     /// </summary>
-    private async Task UpdatePersonAsync(Device phone, PagePush update, Guid skip, List<Device> devices,
+    private async Task<bool> UpdatePersonAsync(Device phone, PagePush update, Guid skip, List<Device> devices,
         CancellationToken ct)
     {
+        var reached = false;
         foreach (var mac in MacsOf(phone, devices).Where(m => m.Id != skip))
-            await PageDeviceAsync(mac, update, ct);
+            reached |= await PageDeviceAsync(mac, update, ct);
         try
         {
-            if (await LinkedWatchAsync(phone) is { Apns: { } watchApns } watch)
-            {
-                if (watch.Id == skip) return;
-                var toWatch = await _apns.SendPageAsync(watchApns, update, false, ct);
-                await TrackPushAsync(watch.Id, toWatch, PushKind.Device);
-                NoteWatchToken(watch, watchApns, toWatch);
-                if (toWatch.Delivered) return;
-            }
-            if (phone.Id == skip || phone.Apns is not { } apns) return;
-            var toPhone = await _apns.SendPageAsync(apns, update, false, ct);
-            await TrackPushAsync(phone.Id, toPhone, PushKind.Device);
+            reached |= await UpdateWatchOrPhoneAsync(phone, update, skip, ct);
         }
         catch (Exception ex)
         {
             _log.LogWarning("The update of page {Page} to {Device} failed: {Message}", update.PageId, phone.Id,
                 ex.Message);
         }
+        return reached;
+    }
+
+    /// <summary>
+    /// Fork: a page's update for the person, to their watch and phone as the page went: to each of the
+    /// two that got it, so a phone that got it as well as the watch has its alert replaced too. When the
+    /// hub does not know where it went, as after a restart, to the watch, else the phone, as a page goes.
+    /// </summary>
+    private async Task<bool> UpdateWatchOrPhoneAsync(Device phone, PagePush update, Guid skip, CancellationToken ct)
+    {
+        var watch = await LinkedWatchAsync(phone);
+        bool Got(Guid device) => _pageCopies.ContainsKey((update.PageId, device));
+        var known = watch is not null && Got(watch.Id) || Got(phone.Id);
+        var reached = false;
+        if (watch is { Apns: { } watchApns } && (!known || Got(watch.Id)))
+        {
+            if (watch.Id == skip)
+            {
+                reached = true;
+            }
+            else
+            {
+                var toWatch = await _apns.SendPageAsync(watchApns, update, false, ct);
+                await TrackPushAsync(watch.Id, toWatch, PushKind.Device);
+                NoteWatchToken(watch, watchApns, toWatch);
+                reached = toWatch.Delivered;
+            }
+            if (!known && reached) return true;
+        }
+        if (known && !Got(phone.Id)) return reached;
+        if (phone.Id == skip) return true;
+        if (phone.Apns is not { } apns) return reached;
+        var toPhone = await _apns.SendPageAsync(apns, update, false, ct);
+        await TrackPushAsync(phone.Id, toPhone, PushKind.Device);
+        return reached | toPhone.Delivered;
     }
 
     /// <summary>
@@ -464,7 +493,20 @@ public sealed partial class HubEngine
     /// </summary>
     public async Task<bool> PageDeliveredAsync(string token)
     {
-        var (known, patientId) = await _store.PagerDeliveredAsync(AlarmReceipts.Hash(token), UtcNow);
+        var hash = AlarmReceipts.Hash(token);
+        // Fork: a watch's own token, which stands in for its person's.
+        if (_watchCopies.TryGetValue(hash, out var copy))
+        {
+            if (copy.Arrived.TrySetResult())
+            {
+                _watchesAway.TryRemove(copy.WatchId, out _);
+                _log.LogInformation("Page {Page} reached the watch {Watch} in {Ms} ms", copy.PageId, copy.WatchId,
+                    (int)(UtcNow - copy.SentAt).TotalMilliseconds);
+            }
+            if (copy.PersonTokenHash is not { } person) return true;
+            hash = person;
+        }
+        var (known, patientId) = await _store.PagerDeliveredAsync(hash, UtcNow);
         if (patientId is { } patient) PagerChanged(patient);
         return known;
     }
@@ -600,8 +642,9 @@ public sealed partial class HubEngine
     private static byte[] VoiceTokenHash(string token) => SHA256.HashData(Encoding.UTF8.GetBytes(token));
 
     /// <summary>
-    /// The person's watch, then their phone if the watch did not take the page; and the Macs they
-    /// claimed, which show it too. The person is reached when any of them takes it.
+    /// The person's watch, then their phone if the watch did not take the page, or did not say it got
+    /// it in time (<see cref="PageWatchOrPhoneAsync"/>); and the Macs they claimed, which show it too.
+    /// The person is reached when any of them takes it.
     /// </summary>
     private async Task<bool> PagePersonAsync(Device phone, PagePush page, List<Device> devices, CancellationToken ct)
     {
@@ -653,6 +696,11 @@ public sealed partial class HubEngine
     /// A person's page goes to their watch, or their phone without one. With LoopFollow open on the
     /// phone it goes to the phone, as iOS sends a notification to an iPhone in use rather than its
     /// watch: the person is looking at the phone, and a page into the chat open there comes in quietly.
+    /// <para>
+    /// Fork: a page, reply or Done reaches the watch with a receipt token of the watch's own, which
+    /// the watch posts back once it shows it. Without that within <see cref="WatchReceiptWait"/>, the
+    /// phone gets it too, and while that watch is away its person's pages go to both at once.
+    /// </para>
     /// </summary>
     private async Task<bool> PageWatchOrPhoneAsync(Device phone, PagePush page, CancellationToken ct)
     {
@@ -660,19 +708,31 @@ public sealed partial class HubEngine
         {
             if (!AppOpen(phone.Id) && await LinkedWatchAsync(phone) is { Apns: { } watchApns } watch)
             {
-                var toWatch = await _apns.SendPageAsync(watchApns, page, watch.CriticalAlerts, ct);
+                var (token, copy) = WatchCopyOf(watch, page);
+                var toWatch = await _apns.SendPageAsync(watchApns, token is null ? page : page with { Receipt = token },
+                    watch.CriticalAlerts, ct);
                 await TrackPushAsync(watch.Id, toWatch, PushKind.Device);
                 NoteWatchToken(watch, watchApns, toWatch);
-                if (toWatch.Delivered) return true;
+                if (toWatch.Delivered)
+                {
+                    NotePageCopy(page, watch.Id);
+                    if (_watchesAway.ContainsKey(watch.Id))
+                    {
+                        _log.LogInformation("Page {Page} goes to {Device} too: its watch {Watch} missed the last one",
+                            page.PageId, phone.Id, watch.Id);
+                        await PagePhoneAsync(phone, page, ct);
+                    }
+                    else if (copy is not null)
+                    {
+                        WaitForWatch(copy, phone, page);
+                    }
+                    return true;
+                }
+                if (copy is not null) _watchCopies.TryRemove(copy.Hash, out _);
                 _log.LogWarning("Page {Page} to the watch {Watch} of {Device} failed: {Status}; the phone gets it",
                     page.PageId, watch.Id, phone.Id, toWatch.Status);
             }
-            if (phone.Apns is not { } apns) return false;
-            var toPhone = await _apns.SendPageAsync(apns, page, phone.CriticalAlerts, ct);
-            await TrackPushAsync(phone.Id, toPhone, PushKind.Device);
-            if (!toPhone.Delivered)
-                _log.LogWarning("Page {Page} to {Device} failed: {Status}", page.PageId, phone.Id, toPhone.Status);
-            return toPhone.Delivered;
+            return await PagePhoneAsync(phone, page, ct);
         }
         catch (Exception ex)
         {
@@ -680,6 +740,133 @@ public sealed partial class HubEngine
             return false;
         }
     }
+
+    /// The person's phone's copy of a page.
+    private async Task<bool> PagePhoneAsync(Device phone, PagePush page, CancellationToken ct)
+    {
+        if (phone.Apns is not { } apns) return false;
+        var toPhone = await _apns.SendPageAsync(apns, page, phone.CriticalAlerts, ct);
+        await TrackPushAsync(phone.Id, toPhone, PushKind.Device);
+        if (!toPhone.Delivered)
+        {
+            _log.LogWarning("Page {Page} to {Device} failed: {Status}", page.PageId, phone.Id, toPhone.Status);
+            return false;
+        }
+        NotePageCopy(page, phone.Id);
+        return true;
+    }
+
+    /// <summary>
+    /// Fork: how long a watch has to say it got a page before the phone gets it too. A watch that is
+    /// on and in reach posts its receipt within about two seconds; one that is off, dead, or out of
+    /// reach of its phone and of Wi-Fi and cellular does not.
+    /// </summary>
+    internal static readonly TimeSpan WatchReceiptWait = TimeSpan.FromSeconds(15);
+
+    /// <param name="Hash">The SHA-256 of the watch's token; the token itself is not kept.</param>
+    /// <param name="PersonTokenHash">The hash of the receipt token of the person the page went to, which the watch's stands in for; null for a push without one.</param>
+    /// <param name="Arrived">Set when the watch posts its token.</param>
+    private sealed record WatchCopy(Guid WatchId, Guid PageId, string Hash, string? PersonTokenHash, DateTime SentAt,
+        TaskCompletionSource Arrived);
+
+    /// Fork: pages' pushes to watches, by the hash of each one's token, for a day.
+    private readonly ConcurrentDictionary<string, WatchCopy> _watchCopies = new();
+
+    /// Fork: watches that did not say they got their last page in time, with when; their next receipt clears them.
+    private readonly ConcurrentDictionary<Guid, DateTime> _watchesAway = new();
+
+    /// Fork: the watches and phones each page went to, for a day, so its update goes to each.
+    private readonly ConcurrentDictionary<(Guid Page, Guid Device), DateTime> _pageCopies = new();
+
+    /// Fork: the waits for watches' receipts under way, for tests to wait on.
+    private readonly ConcurrentDictionary<Guid, Task> _watchWaits = new();
+
+    /// <summary>
+    /// Fork: a token of the watch's own for a page, reply or Done, the pushes a watch posts receipts
+    /// for, and what it stands for; none for the rest, a tapback and a page's update.
+    /// </summary>
+    private (string? Token, WatchCopy? Copy) WatchCopyOf(Device watch, PagePush page)
+    {
+        if (page.Kind is not (PageKind.Page or PageKind.Reply or PageKind.Done)) return (null, null);
+        var now = UtcNow;
+        foreach (var old in _watchCopies.Where(c => c.Value.SentAt < now - MessageLifetime).ToList())
+            _watchCopies.TryRemove(old);
+        var token = AlarmReceipts.NewToken();
+        var copy = new WatchCopy(watch.Id, page.PageId, AlarmReceipts.Hash(token),
+            page.Receipt is { } receipt ? AlarmReceipts.Hash(receipt) : null, now,
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        _watchCopies[copy.Hash] = copy;
+        return (token, copy);
+    }
+
+    /// Fork: notes that the page went to the device, so its update follows it there.
+    private void NotePageCopy(PagePush page, Guid device)
+    {
+        if (page.Kind != PageKind.Page) return;
+        var now = UtcNow;
+        foreach (var old in _pageCopies.Where(c => c.Value < now - MessageLifetime).ToList())
+            _pageCopies.TryRemove(old);
+        _pageCopies[(page.PageId, device)] = now;
+    }
+
+    /// <summary>
+    /// Fork: the phone gets the page too when the watch has not said it got it within
+    /// <see cref="WatchReceiptWait"/>, unless the page is done, canceled, or read by then.
+    /// </summary>
+    private void WaitForWatch(WatchCopy copy, Device phone, PagePush page)
+    {
+        var id = Guid.NewGuid();
+        var wait = WaitForWatchAsync(copy, phone, page);
+        _watchWaits[id] = wait;
+        _ = wait.ContinueWith(_ => _watchWaits.TryRemove(new KeyValuePair<Guid, Task>(id, wait)), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private async Task WaitForWatchAsync(WatchCopy copy, Device phone, PagePush page)
+    {
+        try
+        {
+            await copy.Arrived.Task.WaitAsync(WatchReceiptWait, _time);
+            return;
+        }
+        catch (TimeoutException)
+        {
+            _watchesAway[copy.WatchId] = UtcNow;
+        }
+        try
+        {
+            if (!await StillWantedAsync(phone, page))
+            {
+                _log.LogInformation("Page {Page} did not reach the watch {Watch} of {Device} in {Seconds} s; the phone does not get it, as it is done, canceled or read",
+                    page.PageId, copy.WatchId, phone.Id, (int)WatchReceiptWait.TotalSeconds);
+                return;
+            }
+            _log.LogWarning("Page {Page} did not reach the watch {Watch} of {Device} in {Seconds} s; the phone gets it",
+                page.PageId, copy.WatchId, phone.Id, (int)WatchReceiptWait.TotalSeconds);
+            await PagePhoneAsync(phone, page, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Page {Page} to {Device}, for its watch, failed: {Message}", page.PageId, phone.Id,
+                ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Fork: the page still asks for the person: it is not done or canceled, and they have not read it
+    /// on another device. A Done, and a page the hub could not keep, always do.
+    /// </summary>
+    private async Task<bool> StillWantedAsync(Device phone, PagePush page)
+    {
+        if (page.Kind is not (PageKind.Page or PageKind.Reply)) return true;
+        if (await StoredMessageAsync(phone.PatientId, page.PageId, UtcNow) is not { } message) return true;
+        if (message.DoneBy is not null || message.CanceledAt is not null) return false;
+        var receipts = await _store.PagerReceiptsAsync(phone.PatientId, message.SentAt - TimeSpan.FromSeconds(1));
+        return !receipts.Any(r => r.PageId == page.PageId && r.PersonId == phone.Id && r.ReadAt is not null);
+    }
+
+    /// Fork: for tests: the waits for watches' receipts under way, finished.
+    internal Task WatchWaitsAsync() => Task.WhenAll(_watchWaits.Values);
 
     /// The devices that are people: not a watch any device names, nor a watch app's, nor a Mac, but
     /// for a Mac that is a user of its own, for testing (<see cref="IsOwnUser"/>).
