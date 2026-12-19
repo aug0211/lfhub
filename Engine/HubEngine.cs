@@ -304,7 +304,10 @@ public sealed partial class HubEngine : BackgroundService
             }
 
             foreach (var patientId in _runtimes.Keys)
+            {
                 await EvaluateAsync(patientId, true, false, stoppingToken);
+                await ExpirePagesAsync(patientId, stoppingToken); // Fork: Pager pages past their window
+            }
             LastTickAt = UtcNow;
             nextTick = UtcNow + Tick;
         }

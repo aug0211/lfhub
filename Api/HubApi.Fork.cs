@@ -11,15 +11,18 @@ public sealed record DeviceNameRequest(string? Name);
 /// Fork: POST /v1/pager/page: "all", or the id of the person to page, and a short message to go with
 /// the page, if any (<see cref="LFHub.Apns.PageAlertText"/>). With <c>About</c>, the page it answers,
 /// it is a reply, to one person. <c>Presses</c>: how long the device's Pager presses since its last page
-/// lasted, for the log (<see cref="HubApi.PagerPresses"/>).
+/// lasted, for the log (<see cref="HubApi.PagerPresses"/>). <c>Window</c>: seconds the page is open
+/// for, from its preset; <c>UntilTaken</c>: open until someone takes it instead, as "I need help".
 /// </summary>
-public sealed record PageRequest(string? To, string? Text = null, Guid? About = null, string? Presses = null);
+public sealed record PageRequest(string? To, string? Text = null, Guid? About = null, string? Presses = null,
+    int? Window = null, bool? UntilTaken = null);
 
 /// <summary>Fork: POST /v1/pager/done/{id}: who marked the page done, and when (Unix seconds).</summary>
 /// <param name="Already">Someone had marked it done before this asked.</param>
 /// <param name="Canceled">Its sender had canceled it, so it is not done.</param>
+/// <param name="Ended">Why it is no longer open, when a newer page replaced it ("replaced") or its window ended ("expired").</param>
 public sealed record PageDoneResponse(bool Already, Guid? DoneBy, string? DoneByName, long? DoneAt,
-    bool Canceled = false);
+    bool Canceled = false, string? Ended = null);
 
 /// <summary>
 /// Fork: POST /v1/pager/cancel/{id}: whether the page is canceled, and when (Unix seconds); else who
@@ -36,9 +39,15 @@ public sealed record PageCancelResponse(bool Canceled, bool Already, long? Cance
 /// <param name="VoiceSeconds">The length of its voice message; null for none.</param>
 /// <param name="CanceledAt">When its sender canceled it.</param>
 /// <param name="Receipts">How it went for each person it went to.</param>
+/// <param name="ExpiresAt">When its window ends; null for none.</param>
+/// <param name="UntilTaken">An ask open until someone takes it.</param>
+/// <param name="ReplacedBy">The newer page that replaced it.</param>
+/// <param name="ExpiredAt">When the hub found its window over, with no one marking it done.</param>
 public sealed record PagerMessageEntry(Guid Id, Guid From, string FromName, Guid? To, Guid? About, bool Reply,
     string? Text, int? VoiceSeconds, long At, Guid? DoneBy, string? DoneByName, long? DoneAt, long? CanceledAt,
-    IEnumerable<PagerReceiptEntry>? Receipts = null, IEnumerable<PagerReactionEntry>? Reactions = null);
+    IEnumerable<PagerReceiptEntry>? Receipts = null, IEnumerable<PagerReactionEntry>? Reactions = null,
+    long? ExpiresAt = null, bool UntilTaken = false, Guid? ReplacedBy = null, long? ReplacedAt = null,
+    long? ExpiredAt = null);
 
 /// <summary>Fork: a person's tapback on a page or reply, and when (Unix seconds).</summary>
 public sealed record PagerReactionEntry(Guid Person, string Name, string Emoji, long At);
@@ -239,7 +248,8 @@ public static partial class HubApi
             // nudge on it does, so a page between two people stays between them.
             if (req.About is { } about && to is null && !await AnswersEveryoneAsync(store, device.PatientId, about))
                 return Results.Problem("to: a reply goes to one person, but for a page to everyone", statusCode: 400);
-            var outcome = await engine.PageAsync(device, to, null, text, req.About, CancellationToken.None);
+            var outcome = await engine.PageAsync(device, to, null, text, req.About, PageLifeOf(req.Window, req.UntilTaken),
+                CancellationToken.None);
             if (outcome.Unclaimed) return UnclaimedMac();
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
             return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
@@ -263,7 +273,11 @@ public static partial class HubApi
                     statusCode: 400);
             }
             var clip = new HubEngine.VoiceClip(audio, VoiceClipMs(ctx.Request.Query["ms"].ToString()));
-            var outcome = await engine.PageAsync(device, to, clip, text, CancellationToken.None);
+            var life = PageLifeOf(
+                int.TryParse(ctx.Request.Query["window"].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture,
+                    out var window) ? window : null,
+                ctx.Request.Query["untilTaken"].ToString() == "true");
+            var outcome = await engine.PageAsync(device, to, clip, text, null, life, CancellationToken.None);
             if (outcome.Unclaimed) return UnclaimedMac();
             if (!outcome.Known) return Results.Problem("unknown person", statusCode: 404);
             return Results.Ok(new PageResponse(outcome.Reached, outcome.People, outcome.At));
@@ -282,6 +296,8 @@ public static partial class HubApi
                     statusCode: 404),
                 HubEngine.DoneOutcome.NotYours => Results.Problem("not a page to you", statusCode: 403),
                 HubEngine.DoneOutcome.Canceled => Results.Ok(new PageDoneResponse(false, null, null, null, true)),
+                HubEngine.DoneOutcome.Ended => Results.Ok(new PageDoneResponse(false, null, null, null, false,
+                    page?.ReplacedBy is not null ? "replaced" : "expired")),
                 _ => Results.Ok(new PageDoneResponse(result.Outcome == HubEngine.DoneOutcome.AlreadyDone,
                     page?.DoneBy, page?.DoneByName, UnixSeconds(page?.DoneAt))),
             };
@@ -349,7 +365,9 @@ public static partial class HubApi
                     receipts[m.Id].Select(r => new PagerReceiptEntry(r.PersonId, r.PersonName,
                         UnixSeconds(r.DeliveredAt), UnixSeconds(r.ReadAt))).ToList(),
                     tapbacks[m.Id].Select(r => new PagerReactionEntry(r.PersonId, r.PersonName, r.Emoji,
-                        UnixSeconds(r.At) ?? 0)).ToList())).ToList(), change));
+                        UnixSeconds(r.At) ?? 0)).ToList(),
+                    UnixSeconds(m.ExpiresAt), m.UntilTaken, m.ReplacedBy, UnixSeconds(m.ReplacedAt),
+                    UnixSeconds(m.ExpiredAt))).ToList(), change));
         });
 
         // Waits, up to `wait` seconds (at most 25), until Pager changes for the patient: a page, reply,
@@ -791,6 +809,22 @@ public static partial class HubApi
         double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var ms) && double.IsFinite(ms)
             ? (int)Math.Clamp(Math.Round(ms, MidpointRounding.AwayFromZero), 0, MaxVoiceClipMs)
             : 0;
+
+    /// <summary>The shortest and longest window a page may ask for, in seconds.</summary>
+    internal const int MinPageWindow = 60;
+
+    internal const int MaxPageWindow = 24 * 60 * 60;
+
+    /// <summary>
+    /// Fork: how long a page asks to stay open: until someone takes it, or for its window, in seconds,
+    /// kept between <see cref="MinPageWindow"/> and <see cref="MaxPageWindow"/>; null for neither, as an
+    /// older app asks.
+    /// </summary>
+    internal static HubEngine.PageLife? PageLifeOf(int? windowSeconds, bool? untilTaken) =>
+        untilTaken == true ? new HubEngine.PageLife(null, true)
+        : windowSeconds is > 0 and var seconds
+            ? new HubEngine.PageLife(TimeSpan.FromSeconds(Math.Clamp(seconds, MinPageWindow, MaxPageWindow)), false)
+            : null;
 
     /// <summary>The most of a device's presses the log keeps, in characters.</summary>
     internal const int MaxPagerPresses = 400;

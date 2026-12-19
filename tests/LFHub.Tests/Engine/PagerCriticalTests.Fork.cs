@@ -7,8 +7,8 @@ namespace LFHub.Tests.Engine;
 
 /// <summary>
 /// Fork: a page goes as a critical alert to a device that allows those: an iPhone or a Mac that says
-/// so in lfCriticalAllowed, as for its alarms, or a watch that says so in its hub settings. Tapbacks
-/// and a page's updates never do.
+/// so in lfCriticalAllowed, as for its alarms, or a watch that says so in its hub settings, and so
+/// does a ❓ nudge. A page's updates never do.
 /// </summary>
 public class PagerCriticalTests
 {
@@ -70,7 +70,7 @@ public class PagerCriticalTests
     }
 
     [Fact]
-    public async Task ATapback_IsNeverCritical()
+    public async Task AQuestionNudge_IsCritical()
     {
         var h = new EngineHarness();
         var sender = h.AddDevice(r => r.ClientSettings = new JsonObject { ["lfCriticalAllowed"] = true });
@@ -78,11 +78,12 @@ public class PagerCriticalTests
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
         var id = Only(h).Page.PageId;
 
-        await h.Engine.ReactAsync(person.ToDevice(), id, "👍", Ct);
+        await h.Engine.ReactAsync(person.ToDevice(), id, "❓", Ct);
         lock (h.Apns.Pages)
         {
             var tapback = Assert.Single(h.Apns.Pages, p => p.Page.Kind == PageKind.Reaction);
-            Assert.False(tapback.Critical);
+            Assert.True(tapback.Critical);
+            Assert.True(tapback.Page.Loud);
         }
     }
 }

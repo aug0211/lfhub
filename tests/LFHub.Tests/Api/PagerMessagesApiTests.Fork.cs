@@ -291,13 +291,14 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         var person = await PersonAsync("User");
         var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
 
-        Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(person.Key, id, "\u2764")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(person.Key, id, "\u2753\uFE0F")).StatusCode);
         var reaction = Assert.Single(Message(await MessagesAsync(sender.Key), id)!["reactions"]!.AsArray());
-        Assert.Equal("❤️", reaction!["emoji"]!.GetValue<string>());
+        Assert.Equal("❓", reaction!["emoji"]!.GetValue<string>());
         Assert.Equal(person.Id, reaction["person"]!.GetValue<Guid>());
         var (_, push, _) = Assert.Single(_apns.Pages, p => p.Page.Kind == PageKind.Reaction);
         Assert.Single(_apns.Pages, p => p.Token == sender.Token && p.Page.Kind == PageKind.Reaction);
-        Assert.Equal("❤️", push.Emoji);
+        Assert.Equal("❓", push.Emoji);
+        Assert.True(push.Loud);
         Assert.Equal(id, push.About);
 
         Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(person.Key, id, null)).StatusCode);
@@ -312,7 +313,7 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         var person = await PersonAsync("User");
         var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
 
-        Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(sender.Key, id, "‼️")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(sender.Key, id, "❓")).StatusCode);
         Assert.Single(_apns.Pages, p => p.Token == person.Token && p.Page.Kind == PageKind.Reaction);
         Assert.DoesNotContain(_apns.Pages, p => p.Token == sender.Token && p.Page.Kind == PageKind.Reaction);
     }
@@ -326,8 +327,9 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
 
         Assert.Equal(HttpStatusCode.BadRequest, (await ReactAsync(person.Key, id, "🍕")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await ReactAsync(other.Key, id, "👍")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await ReactAsync(person.Key, Guid.NewGuid(), "👍")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ReactAsync(person.Key, id, "❤️")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReactAsync(other.Key, id, "❓")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await ReactAsync(person.Key, Guid.NewGuid(), "❓")).StatusCode);
         Assert.DoesNotContain(_apns.Pages, p => p.Page.Kind == PageKind.Reaction);
     }
 

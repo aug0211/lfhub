@@ -34,6 +34,9 @@ public sealed partial class ApnsClient
     /// Fork: the notification category of a page's update once it is done: no buttons.
     internal const string PageUpdateCategory = "lfhub-done";
 
+    /// Fork: the notification category of an ask open until someone takes it: I'm on it, then Reply.
+    internal const string PageAskCategory = "lfhub-ask";
+
     /// Fork: a page not delivered within this is not delivered late.
     private static readonly TimeSpan PagePushLifetime = PagePush.Lifetime;
 
@@ -56,11 +59,18 @@ public sealed partial class ApnsClient
     {
         var (title, body) = page.Kind switch
         {
-            PageKind.Done => PageAlertText.Done(page.FromName, page.Text, page.HadVoice),
-            PageKind.Update => PageAlertText.Update(page.FromName, page.Text, page.DoneByName ?? "someone"),
-            PageKind.Cancel => PageAlertText.Canceled(page.FromName, page.Text),
+            PageKind.Done => PageAlertText.Done(page.FromName, page.Text, page.HadVoice, page.UntilTaken),
+            PageKind.Update => PageAlertText.Update(page.FromName, page.Text, page.DoneByName ?? "someone",
+                page.UntilTaken),
+            PageKind.Cancel => page.Ended switch
+            {
+                PageEnd.Expired => PageAlertText.Expired(page.FromName, page.Text),
+                PageEnd.Replaced => PageAlertText.Replaced(page.FromName, page.Text, page.ReplacedBy),
+                _ => PageAlertText.Canceled(page.FromName, page.Text),
+            },
             PageKind.Reaction => PageAlertText.Reaction(page.FromName, page.Text, page.Emoji, page.HadVoice),
-            _ => PageAlertText.Build(page.FromName, page.Text, page.ToAll, page.Voice?.Seconds),
+            _ => PageAlertText.WithLines(PageAlertText.Build(page.FromName, page.Text, page.ToAll, page.Voice?.Seconds),
+                page.Bg, page.Replaces),
         };
         var alert = new JsonObject { ["title"] = title };
         if (body is not null) alert["body"] = body;
@@ -81,6 +91,17 @@ public sealed partial class ApnsClient
         }
         if (page.Text is { } text) lfPage["text"] = text;
         if (page.Emoji is { } emoji) lfPage["emoji"] = emoji;
+        if (page.ExpiresAt is { } expiresAt)
+            lfPage["expiresAt"] = new DateTimeOffset(expiresAt, TimeSpan.Zero).ToUnixTimeSeconds();
+        if (page.UntilTaken) lfPage["untilTaken"] = true;
+        if (page.Bg is { } bg) lfPage["bg"] = bg;
+        if (page.Replaces is { } replaces) lfPage["replaces"] = replaces;
+        if (page.Loud) lfPage["loud"] = true;
+        if (page.Ended is { } ended)
+        {
+            lfPage["ended"] = ended == PageEnd.Expired ? "expired" : "replaced";
+            if (page.ReplacedBy is { } replacedBy) lfPage["replacedBy"] = replacedBy;
+        }
         if (page.Receipt is { } receipt) lfPage["receipt"] = receipt;
         if (page.Voice is { } voice)
         {
@@ -92,7 +113,7 @@ public sealed partial class ApnsClient
             };
         }
         JsonObject aps;
-        if (page.Kind == PageKind.Reaction)
+        if (page.Kind == PageKind.Reaction && !page.Loud)
         {
             // As Messages tells of a tapback: the default sound, never critical nor time sensitive.
             aps = new JsonObject
@@ -123,7 +144,9 @@ public sealed partial class ApnsClient
                 ["sound"] = critical
                     ? new JsonObject { ["critical"] = 1, ["name"] = PageSound, ["volume"] = 1.0 }
                     : PageSound,
-                ["category"] = page.Kind == PageKind.Page ? PageCategory : PageReplyCategory,
+                ["category"] = page.Kind != PageKind.Page ? PageReplyCategory
+                    : page.UntilTaken ? PageAskCategory
+                    : PageCategory,
                 ["thread-id"] = PageCategory,
                 ["interruption-level"] = critical ? "critical" : "time-sensitive",
                 ["mutable-content"] = 1,
@@ -215,15 +238,47 @@ public static class PageAlertText
             "👎" => "Disliked",
             "😂" => "Laughed at",
             "‼️" => "Emphasized",
-            "❓" => "Questioned",
+            "❓" => "❓ Asked about",
+            "✅" => "✅ Checked",
             _ => "Reacted to",
         };
         var what = string.IsNullOrEmpty(text) ? (hadVoice ? "a voice message" : "a page") : $"“{text}”";
         return (name, $"{verb} {what}");
     }
 
-    public static (string Title, string? Body) Done(string name, string? text, bool hadVoice) =>
-        ($"{name}: ✅ Done", string.IsNullOrEmpty(text) ? (hadVoice ? "Voice message" : "Your page") : text);
+    public static (string Title, string? Body) Done(string name, string? text, bool hadVoice, bool untilTaken = false) =>
+        (untilTaken ? $"{name} is on it" : $"{name}: ✅ Done",
+            string.IsNullOrEmpty(text) ? (hadVoice ? "Voice message" : "Your page") : text);
+
+    /// <summary>
+    /// A page's alert with the lines that follow its message: the person's newest reading, "BG 68 ↓
+    /// -4", then what it replaces, "Replaces “Take 1 tab”", each on its own line, before the rest.
+    /// </summary>
+    public static (string Title, string? Body) WithLines((string Title, string? Body) alert, string? bg,
+        string? replaces)
+    {
+        var lines = new List<string>();
+        if (bg is not null) lines.Add(bg);
+        if (replaces is not null) lines.Add($"Replaces “{replaces}”");
+        if (lines.Count == 0) return alert;
+        if (alert.Body is not null) lines.Add(alert.Body);
+        return (alert.Title, string.Join('\n', lines));
+    }
+
+    /// <summary>
+    /// A page whose window ended before anyone marked it done, in its alert's place, quietly: its title
+    /// after "⏱ ", "⏱ Dad: take 1 tab", and "Expired. Don't act on it."
+    /// </summary>
+    public static (string Title, string? Body) Expired(string name, string? text) =>
+        ($"⏱ {Build(name, text, false, null).Title}", "Expired. Don't act on it.");
+
+    /// <summary>
+    /// A page a newer one replaced, in its alert's place, quietly: "↻ Dad: take 1 tab", "Replaced by
+    /// “Take 2 tabs”".
+    /// </summary>
+    public static (string Title, string? Body) Replaced(string name, string? text, string? replacedBy) =>
+        ($"↻ {Build(name, text, false, null).Title}",
+            replacedBy is null ? "Replaced by a newer message" : $"Replaced by “{replacedBy}”");
 
     /// <summary>
     /// A page its sender canceled, in its alert's place, quietly: its title after "🚫 ", "🚫 Dad: take 1
@@ -236,8 +291,10 @@ public static class PageAlertText
     /// A page's alert once it is done: its title after "✅ ", "✅ Dad: take 1 tab", and who did it,
     /// "Done by User".
     /// </summary>
-    public static (string Title, string? Body) Update(string name, string? text, string doneByName) =>
-        ($"✅ {Build(name, text, false, null).Title}", $"Done by {doneByName}");
+    public static (string Title, string? Body) Update(string name, string? text, string doneByName,
+        bool untilTaken = false) =>
+        ($"✅ {Build(name, text, false, null).Title}",
+            !untilTaken ? $"Done by {doneByName}" : doneByName == "you" ? "You're on it" : $"{doneByName} is on it");
 
     /// <summary>
     /// A person's name on Pager: the part of their phone's name before a possessive, "Dad" from

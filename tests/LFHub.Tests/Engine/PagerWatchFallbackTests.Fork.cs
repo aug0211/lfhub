@@ -198,7 +198,7 @@ public class PagerWatchFallbackTests
         await h.Engine.PageAsync(person.ToDevice(), sender.Id, null, "on my way", Ct);
         var id = Assert.Single(Sent(h)).Page.PageId;
 
-        Assert.Equal(HubEngine.ReactOutcome.Reacted, await h.Engine.ReactAsync(senderPhone, id, "👍", Ct));
+        Assert.Equal(HubEngine.ReactOutcome.Reacted, await h.Engine.ReactAsync(senderPhone, id, "❓", Ct));
         var tapback = Assert.Single(Sent(h), s => s.Page.Kind == PageKind.Reaction);
         Assert.Equal(WatchToken, tapback.Token);
         Assert.Null(tapback.Page.Receipt);

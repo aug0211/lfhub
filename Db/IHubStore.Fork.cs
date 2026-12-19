@@ -59,6 +59,18 @@ public partial interface IHubStore
     Task<bool> PagerMessageCancelAsync(Guid patientId, Guid id, DateTime at);
 
     /// <summary>
+    /// Fork: marks the patient's open page <paramref name="id"/> replaced by the newer page
+    /// <paramref name="by"/>; true when this marked it.
+    /// </summary>
+    Task<bool> PagerMessageReplacedAsync(Guid patientId, Guid id, Guid by, DateTime at);
+
+    /// <summary>
+    /// Fork: marks the patient's open page <paramref name="id"/> expired, its window having ended by
+    /// <paramref name="at"/>; true when this marked it.
+    /// </summary>
+    Task<bool> PagerMessageExpiredAsync(Guid patientId, Guid id, DateTime at);
+
+    /// <summary>
     /// Fork: a delivery receipt for each person the page <paramref name="pageId"/> went to, by the
     /// hash of the token its push carried; the page is kept already.
     /// </summary>
@@ -117,7 +129,8 @@ public sealed record PagerReaction(Guid PageId, Guid PersonId, string PersonName
 
 /// <summary>
 /// Fork: a Pager page, or a reply to one, as LF Hub keeps it, for a day. A page is open until one
-/// of the people it went to marks it done, or its sender cancels it; a reply is never done.
+/// of the people it went to marks it done, its sender cancels it, a newer page replaces it, or its
+/// window ends; a reply is never done.
 /// </summary>
 /// <param name="FromId">The person who sent it: their phone's device id, or the watch's own with no phone naming it.</param>
 /// <param name="FromName">That device's name on the hub, when it was sent.</param>
@@ -128,13 +141,26 @@ public sealed record PagerReaction(Guid PageId, Guid PersonId, string PersonName
 /// <param name="VoiceMs">The length of the voice message it came with; null for none.</param>
 /// <param name="DoneBy">The person who marked it done; null while it is open.</param>
 /// <param name="CanceledAt">When its sender canceled it; null unless they did.</param>
+/// <param name="ExpiresAt">When its window ends; null for a page open until someone takes it, or with no window.</param>
+/// <param name="UntilTaken">An ask, as "I need help": open until someone takes it, never replaced.</param>
+/// <param name="ReplacedBy">The newer page that replaced it; null unless one did.</param>
+/// <param name="ExpiredAt">When the hub found its window over and told the people it went to.</param>
 public sealed record PagerMessage(Guid Id, Guid PatientId, Guid FromId, string FromName, Guid? To, Guid? About,
     bool Reply, string? Text, int? VoiceMs, DateTime SentAt, Guid? DoneBy = null, string? DoneByName = null,
-    DateTime? DoneAt = null, DateTime? CanceledAt = null)
+    DateTime? DoneAt = null, DateTime? CanceledAt = null, DateTime? ExpiresAt = null, bool UntilTaken = false,
+    Guid? ReplacedBy = null, DateTime? ReplacedAt = null, DateTime? ExpiredAt = null)
 {
+    /// <summary>
+    /// A page still to act on at <paramref name="now"/>: not a reply, and neither done, canceled,
+    /// replaced nor past its window.
+    /// </summary>
+    public bool IsOpen(DateTime now) => !Reply && DoneBy is null && CanceledAt is null && ReplacedBy is null
+        && ExpiredAt is null && !(ExpiresAt <= now);
+
     /// Leaves the message out, so one that is logged or printed never shows what it said.
     public override string ToString() =>
         $"PagerMessage {{ Id = {Id}, FromId = {FromId}, To = {To}, About = {About}, Reply = {Reply}, " +
         $"Text = {(Text is null ? "none" : "given")}, SentAt = {SentAt:O}, DoneBy = {DoneBy}, " +
-        $"CanceledAt = {CanceledAt:O} }}";
+        $"CanceledAt = {CanceledAt:O}, ExpiresAt = {ExpiresAt:O}, UntilTaken = {UntilTaken}, " +
+        $"ReplacedBy = {ReplacedBy}, ExpiredAt = {ExpiredAt:O} }}";
 }

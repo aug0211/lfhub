@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using LFHub.Apns;
 using LFHub.Db;
+using LFHub.Engine.Alarms;
 
 namespace LFHub.Engine;
 
@@ -39,6 +40,14 @@ public sealed partial class HubEngine
         /// The page came from a Mac no one has claimed, which pages for no one.
         public bool Unclaimed { get; init; }
     }
+
+    /// <summary>
+    /// Fork: how long a page stays open: for its window, from a Pager preset ("Take 1 tab": 5 minutes),
+    /// or, for an ask as "I need help", until someone takes it. Null for neither: open until done.
+    /// </summary>
+    /// <param name="Window">How long it is open for; null for no window.</param>
+    /// <param name="UntilTaken">Open until someone takes it; never replaced, and with no window.</param>
+    public sealed record PageLife(TimeSpan? Window, bool UntilTaken);
 
     /// <summary>A voice clip a page brings: AAC in an MP4 container, as the watch records it.</summary>
     /// <param name="Ms">How long it plays, in milliseconds, as the sender gave it.</param>
@@ -79,6 +88,9 @@ public sealed partial class HubEngine
 
         /// Its sender canceled it.
         Canceled,
+
+        /// A newer page replaced it, or its window ended: no longer one to act on.
+        Ended,
     }
 
     public enum CancelOutcome
@@ -150,8 +162,18 @@ public sealed partial class HubEngine
     /// page, which goes to one person (<paramref name="to"/>), or to everyone for a page to everyone (a
     /// nudge on it), and is never done. A reply to a page the hub no longer has still goes, on its own.
     /// </summary>
+    public Task<PageOutcome> PageAsync(Device sender, Guid? to, VoiceClip? voice, string? text, Guid? about,
+        CancellationToken ct) =>
+        PageAsync(sender, to, voice, text, about, null, ct);
+
+    /// <summary>
+    /// Pages as the overload without <paramref name="life"/> does. Fork: a page (not a reply) is open
+    /// for its window, or until someone takes it; one with words or a voice message replaces the open
+    /// pages it supersedes (<see cref="ReplaceOpenAsync"/>), and its alert says so. Each person's alert
+    /// carries their newest reading.
+    /// </summary>
     public async Task<PageOutcome> PageAsync(Device sender, Guid? to, VoiceClip? voice, string? text,
-        Guid? about, CancellationToken ct)
+        Guid? about, PageLife? life, CancellationToken ct)
     {
         var devices = await _store.DevicesForPatientAsync(sender.PatientId);
         var phones = Phones(devices);
@@ -181,17 +203,26 @@ public sealed partial class HubEngine
             replyTo = answered is null ? null : answered.About ?? answered.Id;
         }
         var fromName = UserName(fromDevice);
+        var untilTaken = about is null && life?.UntilTaken == true;
+        DateTime? expiresAt = about is null && !untilTaken && life?.Window is { } window ? at + window : null;
         var page = new PagePush(Guid.NewGuid(), fromDevice.Id, fromName, to is null, at, held, text)
         {
             Kind = about is null ? PageKind.Page : PageKind.Reply,
             About = replyTo,
+            ExpiresAt = expiresAt,
+            UntilTaken = untilTaken,
         };
         await KeepMessageAsync(new PagerMessage(page.PageId, sender.PatientId, fromDevice.Id, fromName, to,
-            replyTo, about is not null, text, held?.Ms, at));
+            replyTo, about is not null, text, held?.Ms, at, ExpiresAt: expiresAt, UntilTaken: untilTaken));
         if (voice is not null) await KeepVoiceAsync(page.PageId, voice);
+        if (about is null && !untilTaken && (text is not null || held is not null))
+            page = page with { Replaces = await ReplaceOpenAsync(sender.PatientId, page, to, fromDevice.Id, devices, at, ct) };
         var receipts = await KeepReceiptsAsync(page.PageId, targets);
         var results = await Task.WhenAll(targets.Select(p => PagePersonAsync(p,
-            receipts.TryGetValue(p.Id, out var receipt) ? page with { Receipt = receipt } : page, devices, ct)));
+            (receipts.TryGetValue(p.Id, out var receipt) ? page with { Receipt = receipt } : page) with
+            {
+                Bg = PagerBg(p, at),
+            }, devices, ct)));
         // A reply reads the page it answers.
         if (replyTo is { } answeredId && from is { } replier) await ReadQuietlyAsync(sender.PatientId, replier, answeredId, at);
         PagerChanged(sender.PatientId);
@@ -207,6 +238,108 @@ public sealed partial class HubEngine
         if (about is not null)
             _log.LogInformation("Page {Page} replied to {About}", page.PageId, replyTo?.ToString() ?? "a page that is gone");
         return new PageOutcome(true, reached, targets.Count, at);
+    }
+
+    /// <summary>
+    /// Fork: a newer page replaces the open pages it supersedes, so there is only ever one to act on: to
+    /// one person, every open page to them, whoever sent it; to everyone, the sender's own open pages to
+    /// everyone. An ask open until someone takes it is never replaced. Where the people those went to got
+    /// them, each alert reads as replaced, quietly. The newest replaced one's message, or "a voice
+    /// message", for the new page's alert; null when it replaced none with either.
+    /// </summary>
+    private async Task<string?> ReplaceOpenAsync(Guid patientId, PagePush page, Guid? to, Guid from,
+        List<Device> devices, DateTime now, CancellationToken ct)
+    {
+        List<PagerMessage> all;
+        try
+        {
+            all = await _store.PagerMessagesAsync(patientId, now - MessageLifetime);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Pages to replace by {Page} could not be read: {Message}", page.PageId, ex.Message);
+            return null;
+        }
+        var older = all.Where(m => m.Id != page.PageId && m.IsOpen(now) && !m.UntilTaken
+                && (to is { } person ? m.To == person : m.To is null && m.FromId == from))
+            .OrderByDescending(m => m.SentAt).ToList();
+        var by = page.Text ?? (page.Voice is not null ? "a voice message" : null);
+        var phones = Phones(devices);
+        string? replaced = null;
+        foreach (var old in older)
+        {
+            if (!await _store.PagerMessageReplacedAsync(patientId, old.Id, page.PageId, now)) continue;
+            replaced ??= old.Text ?? (old.VoiceMs is not null ? "a voice message" : null);
+            var people = old.To is { } one ? phones.Where(p => p.Id == one) : phones.Where(p => p.Id != old.FromId);
+            var push = new PagePush(old.Id, old.FromId, old.FromName, old.To is null, now, null, old.Text)
+            {
+                Kind = PageKind.Cancel,
+                About = old.Id,
+                Ended = PageEnd.Replaced,
+                ReplacedBy = by,
+            };
+            foreach (var person in people.ToList())
+                await UpdatePersonAsync(person, push, Guid.Empty, devices, ct);
+            _log.LogInformation("Page {Page} replaced by {Newer}", old.Id, page.PageId);
+        }
+        return replaced;
+    }
+
+    /// <summary>Fork: a reading older than this is left out of a page's alert.</summary>
+    private static readonly TimeSpan PagerBgFresh = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// Fork: the patient's newest reading for a page's alert to <paramref name="phone"/>'s person, "BG 68
+    /// ↓ -4", in their units, as their alarms show it; null without a fresh one.
+    /// </summary>
+    private string? PagerBg(Device phone, DateTime now)
+    {
+        if (!_runtimes.TryGetValue(phone.PatientId, out var rt) || rt.State.LatestReading is not { } reading
+            || now - reading.At > PagerBgFresh)
+            return null;
+        var settings = ClientSettingsFor(phone);
+        return rt.State.BuildAlarmData(settings, now) is { BgReadings.Count: > 0 } data
+            ? $"BG {AlarmEvaluator.Subtitle(data, settings.Mmol, rt.State.LatestDirection).TrimEnd()}"
+            : null;
+    }
+
+    /// <summary>
+    /// Fork: the patient's pages whose window has ended with no one marking them done: each is marked
+    /// expired and, where the people it went to got it, its alert reads "Expired. Don't act on it.",
+    /// quietly. Run on each engine tick; never throws.
+    /// </summary>
+    internal async Task ExpirePagesAsync(Guid patientId, CancellationToken ct)
+    {
+        try
+        {
+            var now = UtcNow;
+            var due = (await _store.PagerMessagesAsync(patientId, now - MessageLifetime))
+                .Where(m => !m.Reply && m.ExpiresAt <= now && m.DoneBy is null && m.CanceledAt is null
+                    && m.ReplacedBy is null && m.ExpiredAt is null)
+                .ToList();
+            if (due.Count == 0) return;
+            var devices = await _store.DevicesForPatientAsync(patientId);
+            var phones = Phones(devices);
+            foreach (var page in due)
+            {
+                if (!await _store.PagerMessageExpiredAsync(patientId, page.Id, now)) continue;
+                var people = page.To is { } one ? phones.Where(p => p.Id == one) : phones.Where(p => p.Id != page.FromId);
+                var push = new PagePush(page.Id, page.FromId, page.FromName, page.To is null, now, null, page.Text)
+                {
+                    Kind = PageKind.Cancel,
+                    About = page.Id,
+                    Ended = PageEnd.Expired,
+                };
+                foreach (var person in people.ToList())
+                    await UpdatePersonAsync(person, push, Guid.Empty, devices, ct);
+                _log.LogInformation("Page {Page} expired with no one marking it done", page.Id);
+            }
+            PagerChanged(patientId);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Expiring pages failed: {Message}", ex.Message);
+        }
     }
 
     /// <summary>
@@ -260,8 +393,11 @@ public sealed partial class HubEngine
             ? message
             : null;
 
-    /// <summary>Fork: Messages' tapbacks, which Pager offers on any message: ❤️ 👍 👎 😂 ‼️ ❓.</summary>
-    public static readonly IReadOnlyList<string> Tapbacks = ["❤️", "👍", "👎", "😂", "‼️", "❓"];
+    /// <summary>
+    /// Fork: Pager's tapbacks, on any message: ✅, which marks an open page done, and ❓, which nudges,
+    /// as loud as a page: whoever sent it, or, on one's own, those it went to.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Tapbacks = ["✅", "❓"];
 
     /// <summary>The tapback <paramref name="raw"/> is, its variation selector or not; null for none.</summary>
     public static string? Tapback(string raw)
@@ -281,8 +417,8 @@ public sealed partial class HubEngine
     /// <summary>
     /// The person of <paramref name="caller"/> puts tapback <paramref name="emoji"/> on page or reply
     /// <paramref name="id"/>, one they can see, in place of any of theirs there; null takes theirs off.
-    /// As in Messages, whoever sent the message is told, or, on one's own, those it went to: a normal
-    /// alert, not a page's.
+    /// As in Messages, whoever sent the message is told, or, on one's own, those it went to. Fork: ✅ on
+    /// an open page marks it done instead, by whoever put it there; ❓ is a nudge, as loud as a page.
     /// </summary>
     public async Task<ReactOutcome> ReactAsync(Device caller, Guid id, string? emoji, CancellationToken ct)
     {
@@ -296,6 +432,13 @@ public sealed partial class HubEngine
         PagerChanged(caller.PatientId);
         if (emoji is null) return ReactOutcome.Removed;
 
+        if (emoji == "✅" && message.IsOpen(now))
+        {
+            if (message.FromId != me) await PageDoneAsync(caller, id, ct);
+            else await DoneBySenderAsync(caller, message, me, myName, devices, now, ct);
+            return ReactOutcome.Reacted;
+        }
+
         var phones = Phones(devices);
         var people = message.FromId != me ? phones.Where(p => p.Id == message.FromId)
             : message.To is { } one ? phones.Where(p => p.Id == one)
@@ -306,11 +449,37 @@ public sealed partial class HubEngine
             About = message.Id,
             Emoji = emoji,
             HadVoice = message.VoiceMs is not null,
+            Loud = emoji == "❓",
         };
         foreach (var person in people.ToList())
             await PagePersonAsync(person, push, devices, ct);
         _log.LogInformation("Page {Page} got a tapback from {Device}", id, caller.Id);
         return ReactOutcome.Reacted;
+    }
+
+    /// <summary>
+    /// Fork: the sender marks their own open page done with ✅, as when User's "I need help" is over:
+    /// where the people it went to got it, its alert reads "Done by User", quietly.
+    /// </summary>
+    private async Task DoneBySenderAsync(Device caller, PagerMessage page, Guid me, string myName,
+        List<Device> devices, DateTime now, CancellationToken ct)
+    {
+        if (!await _store.PagerMessageDoneAsync(caller.PatientId, page.Id, me, myName, now)) return;
+        PagerChanged(caller.PatientId);
+        var phones = Phones(devices);
+        var people = page.To is { } one ? phones.Where(p => p.Id == one) : phones.Where(p => p.Id != me);
+        foreach (var person in people.ToList())
+        {
+            var update = new PagePush(page.Id, page.FromId, page.FromName, page.To is null, now, null, page.Text)
+            {
+                Kind = PageKind.Update,
+                About = page.Id,
+                DoneBy = me,
+                DoneByName = myName,
+            };
+            await UpdatePersonAsync(person, update, caller.Id, devices, ct);
+        }
+        _log.LogInformation("Page {Page} done by its sender {Device}", page.Id, caller.Id);
     }
 
     /// <summary>
@@ -328,6 +497,7 @@ public sealed partial class HubEngine
             return new PageDone(DoneOutcome.NotYours, page);
         if (page.DoneBy is not null) return new PageDone(DoneOutcome.AlreadyDone, page);
         if (page.CanceledAt is not null) return new PageDone(DoneOutcome.Canceled, page);
+        if (!page.IsOpen(now)) return new PageDone(DoneOutcome.Ended, page);
 
         var myName = UserName(devices.FirstOrDefault(d => d.Id == me) ?? caller);
         if (!await _store.PagerMessageDoneAsync(caller.PatientId, id, me, myName, now))
@@ -337,6 +507,7 @@ public sealed partial class HubEngine
             {
                 null => DoneOutcome.Unknown,
                 { CanceledAt: not null } => DoneOutcome.Canceled,
+                { DoneBy: null } => DoneOutcome.Ended,
                 _ => DoneOutcome.AlreadyDone,
             };
             return new PageDone(outcome, current);
@@ -353,6 +524,7 @@ public sealed partial class HubEngine
                 Kind = PageKind.Done,
                 About = page.Id,
                 HadVoice = page.VoiceMs is not null,
+                UntilTaken = page.UntilTaken,
             };
             toSender = await PagePersonAsync(sender, alert, devices, ct);
         }
@@ -367,6 +539,7 @@ public sealed partial class HubEngine
                 About = page.Id,
                 DoneBy = me,
                 DoneByName = person.Id == me ? "you" : myName,
+                UntilTaken = page.UntilTaken,
             };
             await UpdatePersonAsync(person, update, caller.Id, devices, ct);
         }
@@ -389,6 +562,7 @@ public sealed partial class HubEngine
         if ((PersonOf(caller, devices) ?? caller.Id) != page.FromId) return new PageCancel(CancelOutcome.NotYours, page);
         if (page.CanceledAt is not null) return new PageCancel(CancelOutcome.AlreadyCanceled, page);
         if (page.DoneBy is not null) return new PageCancel(CancelOutcome.AlreadyDone, page);
+        if (!page.IsOpen(now)) return new PageCancel(CancelOutcome.AlreadyCanceled, page);
         if (!await _store.PagerMessageCancelAsync(caller.PatientId, id, now))
         {
             var current = await StoredMessageAsync(caller.PatientId, id, now);
@@ -898,7 +1072,7 @@ public sealed partial class HubEngine
     /// </summary>
     private bool CriticalPage(Device device, PagePush page)
     {
-        if (page.Kind is not (PageKind.Page or PageKind.Reply or PageKind.Done)) return false;
+        if (page.Kind is not (PageKind.Page or PageKind.Reply or PageKind.Done) && !page.Loud) return false;
         string? notCritical = (device.CriticalAlerts, CriticalAllowed(device)) switch
         {
             (true, _) or (_, true) => null,

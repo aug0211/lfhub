@@ -36,6 +36,11 @@ public sealed partial class HubStore
             CREATE INDEX IF NOT EXISTS pager_messages_patient_sent ON lfhub.pager_messages (patient_id, sent_at);
             ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS canceled_at TIMESTAMPTZ;
             ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS voice_sealed TEXT;
+            ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+            ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS until_taken BOOLEAN NOT NULL DEFAULT false;
+            ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS replaced_by UUID;
+            ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS replaced_at TIMESTAMPTZ;
+            ALTER TABLE lfhub.pager_messages ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ;
             CREATE TABLE IF NOT EXISTS lfhub.pager_receipts (
                 page_id       UUID NOT NULL REFERENCES lfhub.pager_messages(id) ON DELETE CASCADE,
                 person_id     UUID NOT NULL,
@@ -65,7 +70,11 @@ public sealed partial class HubStore
 
     private const string PagerMessageColumns =
         "id, patient_id, from_id, from_name, to_id, about, reply, text_sealed, voice_ms, sent_at, done_by, " +
-        "done_by_name, done_at, canceled_at";
+        "done_by_name, done_at, canceled_at, expires_at, until_taken, replaced_by, replaced_at, expired_at";
+
+    /// Fork: a page neither done, canceled, replaced nor expired, as SQL tests it.
+    private const string PagerOpen =
+        "NOT reply AND done_by IS NULL AND canceled_at IS NULL AND replaced_by IS NULL AND expired_at IS NULL";
 
     public async Task AddPagerMessageAsync(PagerMessage message, DateTime keepSince)
     {
@@ -78,7 +87,8 @@ public sealed partial class HubStore
         }
         await using var cmd = _ds.CreateCommand(
             $"INSERT INTO lfhub.pager_messages ({PagerMessageColumns}) " +
-            "VALUES (@id, @p, @f, @fn, @to, @about, @reply, @text, @voice, @at, NULL, NULL, NULL, NULL)");
+            "VALUES (@id, @p, @f, @fn, @to, @about, @reply, @text, @voice, @at, NULL, NULL, NULL, NULL, @expires, @taken, " +
+            "NULL, NULL, NULL)");
         cmd.Parameters.AddWithValue("id", message.Id);
         cmd.Parameters.AddWithValue("p", message.PatientId);
         cmd.Parameters.AddWithValue("f", message.FromId);
@@ -92,6 +102,11 @@ public sealed partial class HubStore
         });
         cmd.Parameters.Add(new NpgsqlParameter("voice", NpgsqlDbType.Integer) { Value = (object?)message.VoiceMs ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = message.SentAt });
+        cmd.Parameters.Add(new NpgsqlParameter("expires", NpgsqlDbType.TimestampTz)
+        {
+            Value = (object?)message.ExpiresAt ?? DBNull.Value,
+        });
+        cmd.Parameters.AddWithValue("taken", message.UntilTaken);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -142,7 +157,7 @@ public sealed partial class HubStore
     {
         await using var cmd = _ds.CreateCommand(
             "UPDATE lfhub.pager_messages SET done_by = @by, done_by_name = @n, done_at = @at " +
-            "WHERE patient_id = @p AND id = @id AND NOT reply AND done_by IS NULL AND canceled_at IS NULL");
+            $"WHERE patient_id = @p AND id = @id AND {PagerOpen}");
         cmd.Parameters.AddWithValue("by", by);
         cmd.Parameters.AddWithValue("n", byName);
         cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = at });
@@ -155,7 +170,30 @@ public sealed partial class HubStore
     {
         await using var cmd = _ds.CreateCommand(
             "UPDATE lfhub.pager_messages SET canceled_at = @at " +
-            "WHERE patient_id = @p AND id = @id AND NOT reply AND done_by IS NULL AND canceled_at IS NULL");
+            $"WHERE patient_id = @p AND id = @id AND {PagerOpen}");
+        cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = at });
+        cmd.Parameters.AddWithValue("p", patientId);
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteNonQueryAsync() == 1;
+    }
+
+    public async Task<bool> PagerMessageReplacedAsync(Guid patientId, Guid id, Guid by, DateTime at)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "UPDATE lfhub.pager_messages SET replaced_by = @by, replaced_at = @at " +
+            $"WHERE patient_id = @p AND id = @id AND NOT until_taken AND {PagerOpen}");
+        cmd.Parameters.AddWithValue("by", by);
+        cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = at });
+        cmd.Parameters.AddWithValue("p", patientId);
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteNonQueryAsync() == 1;
+    }
+
+    public async Task<bool> PagerMessageExpiredAsync(Guid patientId, Guid id, DateTime at)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "UPDATE lfhub.pager_messages SET expired_at = @at " +
+            $"WHERE patient_id = @p AND id = @id AND expires_at <= @at AND {PagerOpen}");
         cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = at });
         cmd.Parameters.AddWithValue("p", patientId);
         cmd.Parameters.AddWithValue("id", id);
@@ -312,7 +350,12 @@ public sealed partial class HubStore
         r.IsDBNull(10) ? null : r.GetGuid(10),
         r.IsDBNull(11) ? null : r.GetString(11),
         r.IsDBNull(12) ? null : r.GetDateTime(12),
-        r.IsDBNull(13) ? null : r.GetDateTime(13));
+        r.IsDBNull(13) ? null : r.GetDateTime(13),
+        r.IsDBNull(14) ? null : r.GetDateTime(14),
+        r.GetBoolean(15),
+        r.IsDBNull(16) ? null : r.GetGuid(16),
+        r.IsDBNull(17) ? null : r.GetDateTime(17),
+        r.IsDBNull(18) ? null : r.GetDateTime(18));
 
     /// <summary>
     /// Fork: adds the snooze to the <c>WatchSnoozes</c> of the device's alarm state, as

@@ -37,7 +37,10 @@ public enum PageKind
     /// To the people a page went to, in place of its alert, quietly: the page is done.
     Update,
 
-    /// To the people a page went to, in place of its alert, quietly: its sender canceled it.
+    /// <summary>
+    /// To the people a page went to, in place of its alert, quietly: its sender canceled it, or, as
+    /// <see cref="PagePush.Ended"/> says, a newer page replaced it or its window ended.
+    /// </summary>
     Cancel,
 
     /// <summary>
@@ -86,10 +89,43 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
     /// <see cref="PageKind.Reaction"/>: the tapback, one of <c>HubEngine.Tapbacks</c>.
     public string? Emoji { get; init; }
 
+    /// <see cref="PageKind.Reaction"/>: a ❓ nudge, as loud as a page.
+    public bool Loud { get; init; }
+
+    /// A page: when its window ends; null for none.
+    public DateTime? ExpiresAt { get; init; }
+
+    /// An ask open until someone takes it, as "I need help": its alert offers I'm on it, and its Done
+    /// and update say who took it.
+    public bool UntilTaken { get; init; }
+
+    /// A page: the person's newest reading, "BG 68 ↓ -4", as their own alarms show it; null for none.
+    public string? Bg { get; init; }
+
+    /// A page: the message of the open page it replaces, or "a voice message"; null for none.
+    public string? Replaces { get; init; }
+
+    /// <see cref="PageKind.Cancel"/>: why the page ended when its sender did not cancel it.
+    public PageEnd? Ended { get; init; }
+
+    /// <see cref="PageEnd.Replaced"/>: the newer page's message, or "a voice message".
+    public string? ReplacedBy { get; init; }
+
     /// Leaves the message out, so a page that is logged or printed never shows what it said.
     public override string ToString() =>
         $"PagePush {{ Kind = {Kind}, PageId = {PageId}, FromId = {FromId}, ToAll = {ToAll}, At = {At:O}, " +
-        $"Voice = {Voice}, Text = {(Text is null ? "none" : "given")}, About = {About}, DoneBy = {DoneBy} }}";
+        $"Voice = {Voice}, Text = {(Text is null ? "none" : "given")}, About = {About}, DoneBy = {DoneBy}, " +
+        $"ExpiresAt = {ExpiresAt:O}, UntilTaken = {UntilTaken}, Ended = {Ended} }}";
+}
+
+/// <summary>Fork: why a page ended, other than its sender canceling it.</summary>
+public enum PageEnd
+{
+    /// A newer page to the same person replaced it.
+    Replaced,
+
+    /// Its window ended before anyone marked it done.
+    Expired,
 }
 
 /// <summary>
