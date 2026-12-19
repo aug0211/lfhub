@@ -660,7 +660,7 @@ public sealed partial class HubEngine
         if (mac.Apns is not { } apns) return false;
         try
         {
-            var result = await _apns.SendPageAsync(apns, page, mac.CriticalAlerts, ct);
+            var result = await _apns.SendPageAsync(apns, page, CriticalPage(mac, page), ct);
             await TrackPushAsync(mac.Id, result, PushKind.Device);
             if (!result.Delivered)
                 _log.LogWarning("Page {Page} to the Mac {Mac} failed: {Status}", page.PageId, mac.Id, result.Status);
@@ -710,7 +710,7 @@ public sealed partial class HubEngine
             {
                 var (token, copy) = WatchCopyOf(watch, page);
                 var toWatch = await _apns.SendPageAsync(watchApns, token is null ? page : page with { Receipt = token },
-                    watch.CriticalAlerts, ct);
+                    CriticalPage(watch, page), ct);
                 await TrackPushAsync(watch.Id, toWatch, PushKind.Device);
                 NoteWatchToken(watch, watchApns, toWatch);
                 if (toWatch.Delivered)
@@ -745,7 +745,7 @@ public sealed partial class HubEngine
     private async Task<bool> PagePhoneAsync(Device phone, PagePush page, CancellationToken ct)
     {
         if (phone.Apns is not { } apns) return false;
-        var toPhone = await _apns.SendPageAsync(apns, page, phone.CriticalAlerts, ct);
+        var toPhone = await _apns.SendPageAsync(apns, page, CriticalPage(phone, page), ct);
         await TrackPushAsync(phone.Id, toPhone, PushKind.Device);
         if (!toPhone.Delivered)
         {
@@ -754,6 +754,30 @@ public sealed partial class HubEngine
         }
         NotePageCopy(page, phone.Id);
         return true;
+    }
+
+    /// <summary>
+    /// Fork: a page, reply or Done goes to the device as a critical alert, which sounds through the
+    /// silent switch and Focus, when the device allows those: a watch says so in its hub settings
+    /// (<see cref="Device.CriticalAlerts"/>), an iPhone or a Mac in its client settings
+    /// (<see cref="CriticalAllowedKey"/>), as for its alarms. Each is logged, with why it is not one
+    /// when it is not.
+    /// </summary>
+    private bool CriticalPage(Device device, PagePush page)
+    {
+        if (page.Kind is not (PageKind.Page or PageKind.Reply or PageKind.Done)) return false;
+        string? notCritical = (device.CriticalAlerts, CriticalAllowed(device)) switch
+        {
+            (true, _) or (_, true) => null,
+            (_, false) => "the device does not allow critical alerts",
+            _ => "the device has not said whether it allows critical alerts",
+        };
+        if (notCritical is null)
+            _log.LogInformation("Page {Page} to {Device} goes as a critical alert", page.PageId, device.Id);
+        else
+            _log.LogInformation("Page {Page} to {Device} goes as time sensitive: {Reason}", page.PageId, device.Id,
+                notCritical);
+        return notCritical is null;
     }
 
     /// <summary>
