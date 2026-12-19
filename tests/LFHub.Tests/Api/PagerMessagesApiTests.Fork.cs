@@ -197,7 +197,8 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         var late = await BodyAsync(await DoneAsync(second.Key, id));
         Assert.True(late["already"]!.GetValue<bool>());
         Assert.Equal(first.Id, late["doneBy"]!.GetValue<Guid>());
-        Assert.Equal(HttpStatusCode.Forbidden, (await DoneAsync(sender.Key, id)).StatusCode);
+        // Its sender may close it too, but it is done already.
+        Assert.True((await BodyAsync(await DoneAsync(sender.Key, id)))["already"]!.GetValue<bool>());
     }
 
     [Fact]
@@ -300,6 +301,7 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         Assert.Equal("❓", push.Emoji);
         Assert.True(push.Loud);
         Assert.Equal(id, push.About);
+        Assert.Equal(OpenPageRole.Sender, push.OnOpenPage);
 
         Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(person.Key, id, null)).StatusCode);
         Assert.Empty(Message(await MessagesAsync(sender.Key), id)!["reactions"]!.AsArray());
@@ -314,7 +316,8 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
 
         Assert.Equal(HttpStatusCode.NoContent, (await ReactAsync(sender.Key, id, "❓")).StatusCode);
-        Assert.Single(_apns.Pages, p => p.Token == person.Token && p.Page.Kind == PageKind.Reaction);
+        var (_, nudge, _) = Assert.Single(_apns.Pages, p => p.Token == person.Token && p.Page.Kind == PageKind.Reaction);
+        Assert.Equal(OpenPageRole.Recipient, nudge.OnOpenPage);
         Assert.DoesNotContain(_apns.Pages, p => p.Token == sender.Token && p.Page.Kind == PageKind.Reaction);
     }
 
@@ -331,6 +334,44 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         Assert.Equal(HttpStatusCode.Forbidden, (await ReactAsync(other.Key, id, "❓")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await ReactAsync(person.Key, Guid.NewGuid(), "❓")).StatusCode);
         Assert.DoesNotContain(_apns.Pages, p => p.Page.Kind == PageKind.Reaction);
+    }
+
+    /// Fork: the sender closes their own open page with Done, as from the ✅ Done on a reply's alert:
+    /// the people it went to get its update in place of its alert, and no one gets a Done.
+    [Fact]
+    public async Task Done_BySender_ClosesItsOwnPage()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("User");
+        var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
+
+        var done = await BodyAsync(await DoneAsync(sender.Key, id));
+        Assert.False(done["already"]!.GetValue<bool>());
+        Assert.Equal(sender.Id, done["doneBy"]!.GetValue<Guid>());
+        var (_, update, _) = Assert.Single(_apns.Pages, p => p.Token == person.Token && p.Page.Kind == PageKind.Update);
+        Assert.Equal(id, update.PageId);
+        Assert.Equal(sender.Id, update.DoneBy);
+        Assert.DoesNotContain(_apns.Pages, p => p.Page.Kind == PageKind.Done);
+        Assert.True((await BodyAsync(await DoneAsync(sender.Key, id)))["already"]!.GetValue<bool>());
+    }
+
+    /// Fork: a reply about a page still open says who gets it, as the page has them, for its alert's
+    /// buttons: its sender can close it, the person it went to can mark it done; once done, neither.
+    [Fact]
+    public async Task Reply_AboutAnOpenPage_SaysWhoGetsIt()
+    {
+        var sender = await PersonAsync("Dad");
+        var person = await PersonAsync("User");
+        var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
+
+        var question = await PageAsync(person.Key, sender.Id.ToString(), "which one?", id);
+        Assert.Equal(OpenPageRole.Sender, Assert.Single(_apns.Pages, p => p.Page.PageId == question).Page.OnOpenPage);
+        var answer = await PageAsync(sender.Key, person.Id.ToString(), "the blue one", question);
+        Assert.Equal(OpenPageRole.Recipient, Assert.Single(_apns.Pages, p => p.Page.PageId == answer).Page.OnOpenPage);
+
+        Assert.Equal(HttpStatusCode.OK, (await DoneAsync(person.Key, id)).StatusCode);
+        var late = await PageAsync(person.Key, sender.Id.ToString(), "took it", id);
+        Assert.Equal(OpenPageRole.None, Assert.Single(_apns.Pages, p => p.Page.PageId == late).Page.OnOpenPage);
     }
 
     [Fact]
@@ -355,7 +396,6 @@ public sealed class PagerMessagesApiTests(PostgresFixture db) : IClassFixture<Po
         var id = await PageAsync(sender.Key, person.Id.ToString(), "take 1 tab");
 
         Assert.Equal(HttpStatusCode.Forbidden, (await DoneAsync(other.Key, id)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await DoneAsync(sender.Key, id)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await DoneAsync(person.Key, Guid.NewGuid())).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound,
             (await SendAsync(HttpMethod.Post, "/v1/pager/done/not-a-page", person.Key)).StatusCode);

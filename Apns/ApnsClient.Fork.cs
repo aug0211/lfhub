@@ -28,11 +28,17 @@ public sealed partial class ApnsClient
     /// then Quick Replies.
     internal const string PageCategory = "lfhub-page";
 
-    /// Fork: the notification category of a reply, and of a page marked done: Quick Replies alone.
+    /// Fork: the notification category of a reply, a tapback or a page marked done, about no page still
+    /// open: Reply…, and Clear on an iPhone.
     internal const string PageReplyCategory = "lfhub-reply";
 
-    /// Fork: the notification category of a page's update once it is done: no buttons.
+    /// Fork: the notification category of a page's update once it is done, canceled, replaced or
+    /// expired: Clear and Clear All Finished on an iPhone; the watch has its own Dismiss.
     internal const string PageUpdateCategory = "lfhub-done";
+
+    /// Fork: the notification category of a reply or a tapback to a page's sender while the page is
+    /// open: ✅ Done, which closes it, then Reply…, and Clear on an iPhone.
+    internal const string PageAnswerCategory = "lfhub-answer";
 
     /// Fork: the notification category of an ask open until someone takes it: I'm on it, then Reply.
     internal const string PageAskCategory = "lfhub-ask";
@@ -120,6 +126,7 @@ public sealed partial class ApnsClient
             {
                 ["alert"] = alert,
                 ["sound"] = "default",
+                ["category"] = PageCategoryOf(page),
                 ["thread-id"] = PageCategory,
                 ["interruption-level"] = "active",
                 ["mutable-content"] = 1,
@@ -144,9 +151,7 @@ public sealed partial class ApnsClient
                 ["sound"] = critical
                     ? new JsonObject { ["critical"] = 1, ["name"] = PageSound, ["volume"] = 1.0 }
                     : PageSound,
-                ["category"] = page.Kind != PageKind.Page ? PageReplyCategory
-                    : page.UntilTaken ? PageAskCategory
-                    : PageCategory,
+                ["category"] = PageCategoryOf(page),
                 ["thread-id"] = PageCategory,
                 ["interruption-level"] = critical ? "critical" : "time-sensitive",
                 ["mutable-content"] = 1,
@@ -162,6 +167,23 @@ public sealed partial class ApnsClient
         };
         return SendAsync(cfg, cfg.Token, cfg.BundleId, payload, "alert", "10", ct, headers);
     }
+
+    /// <summary>
+    /// Fork: the buttons on a Pager push's alert, as its category names them. A reply or a tapback about
+    /// a page still open has the buttons of who gets it (<see cref="PagePush.OnOpenPage"/>).
+    /// </summary>
+    internal static string PageCategoryOf(PagePush page) => page.Kind switch
+    {
+        PageKind.Update or PageKind.Cancel => PageUpdateCategory,
+        PageKind.Page => page.UntilTaken ? PageAskCategory : PageCategory,
+        _ => page.OnOpenPage switch
+        {
+            OpenPageRole.Recipient => PageCategory,
+            OpenPageRole.AskRecipient => PageAskCategory,
+            OpenPageRole.Sender => PageAnswerCategory,
+            _ => PageReplyCategory,
+        },
+    };
 
     /// Fork: `lfPage.kind`, for a push that is not a page.
     private static string? KindName(PageKind kind) => kind switch

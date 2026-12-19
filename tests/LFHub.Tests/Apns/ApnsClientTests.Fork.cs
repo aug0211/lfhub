@@ -149,6 +149,30 @@ public sealed partial class ApnsClientTests
         Assert.Equal("3A3B3C3D-3E3F-4041-4243-444546474849", payload["lfPage"]!["about"]!.GetValue<string>());
     }
 
+    /// Fork: a reply or a tapback about a page still open has the buttons of who gets it: its sender ✅
+    /// Done and Reply…, one it went to the page's own, one an ask went to I'm on it; about none, Reply….
+    [Theory]
+    [InlineData(PageKind.Reply, OpenPageRole.Sender, "lfhub-answer")]
+    [InlineData(PageKind.Reply, OpenPageRole.Recipient, "lfhub-page")]
+    [InlineData(PageKind.Reply, OpenPageRole.AskRecipient, "lfhub-ask")]
+    [InlineData(PageKind.Reply, OpenPageRole.None, "lfhub-reply")]
+    [InlineData(PageKind.Reaction, OpenPageRole.Sender, "lfhub-answer")]
+    [InlineData(PageKind.Reaction, OpenPageRole.None, "lfhub-reply")]
+    [InlineData(PageKind.Done, OpenPageRole.None, "lfhub-reply")]
+    public async Task AnswerPush_HasTheButtonsOfWhoGetsIt(PageKind kind, OpenPageRole role, string category)
+    {
+        var push = Page(false) with
+        {
+            Text = "On it",
+            Kind = kind,
+            About = AboutId,
+            Emoji = kind == PageKind.Reaction ? "✅" : null,
+            OnOpenPage = role,
+        };
+        var payload = await PagePayloadAsync(push);
+        Assert.Equal(category, payload["aps"]!["category"]!.GetValue<string>());
+    }
+
     /// Fork: a page marked done reaches its sender, from the person who did it, as loud as a page.
     [Fact]
     public async Task DonePush_IsAsLoudAsAPage()

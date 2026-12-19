@@ -50,6 +50,25 @@ public enum PageKind
     Reaction,
 }
 
+/// <summary>
+/// Fork: who gets a reply or a tapback about a page still open, as that page has them, for the buttons
+/// on its alert (<see cref="PagePush.OnOpenPage"/>).
+/// </summary>
+public enum OpenPageRole
+{
+    /// It is about no page still open: Reply…, and Clear on an iPhone.
+    None,
+
+    /// One of the people the page went to: ✅ Done and the Quick Replies, as on the page's own alert.
+    Recipient,
+
+    /// One of the people an ask went to, open until someone takes it: I'm on it, as on its own alert.
+    AskRecipient,
+
+    /// The page's sender: ✅ Done, which closes it, then Reply….
+    Sender,
+}
+
 /// <summary>Fork: one page, as each person it goes to gets it.</summary>
 /// <param name="PageId">The page's id; for <see cref="PageKind.Update"/>, the id of the page that is done.</param>
 /// <param name="FromId">The person who paged: their phone's device id, or the watch's own with no phone naming it.</param>
@@ -91,6 +110,9 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
 
     /// <see cref="PageKind.Reaction"/>: a ❓ nudge, as loud as a page.
     public bool Loud { get; init; }
+
+    /// A reply or a tapback: who gets it, as the page it is about has them while that page is open.
+    public OpenPageRole OnOpenPage { get; init; }
 
     /// A page: when its window ends; null for none.
     public DateTime? ExpiresAt { get; init; }

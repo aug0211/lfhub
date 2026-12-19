@@ -196,11 +196,13 @@ public sealed partial class HubEngine
 
         var held = voice is null ? null : HoldVoiceClip(voice, at);
         Guid? replyTo = null;
+        PagerMessage? answeredPage = null;
         if (about is { } aboutId)
         {
             // A reply to a reply answers the page that began it.
             var answered = await StoredMessageAsync(sender.PatientId, aboutId, at);
             replyTo = answered is null ? null : answered.About ?? answered.Id;
+            answeredPage = answered is { About: { } pageId } ? await StoredMessageAsync(sender.PatientId, pageId, at) : answered;
         }
         var fromName = UserName(fromDevice);
         var untilTaken = about is null && life?.UntilTaken == true;
@@ -223,6 +225,7 @@ public sealed partial class HubEngine
             (receipts.TryGetValue(p.Id, out var receipt) ? page with { Receipt = receipt } : page) with
             {
                 Bg = PagerBg(p, at),
+                OnOpenPage = RoleOn(answeredPage, p.Id, at),
             }, devices, ct)));
         // A reply reads the page it answers.
         if (replyTo is { } answeredId && from is { } replier) await ReadQuietlyAsync(sender.PatientId, replier, answeredId, at);
@@ -436,7 +439,7 @@ public sealed partial class HubEngine
         if (emoji == "✅" && message.IsOpen(now))
         {
             if (message.FromId != me) await PageDoneAsync(caller, id, ct);
-            else await DoneBySenderAsync(caller, message, me, myName, devices, now, ct);
+            else _ = await DoneBySenderAsync(caller, message, me, myName, devices, now, ct);
             return ReactOutcome.Reacted;
         }
 
@@ -453,7 +456,7 @@ public sealed partial class HubEngine
             Loud = emoji == "❓",
         };
         foreach (var person in people.ToList())
-            await PagePersonAsync(person, push, devices, ct);
+            await PagePersonAsync(person, push with { OnOpenPage = RoleOn(message, person.Id, now) }, devices, ct);
         _log.LogInformation("Page {Page} got a tapback from {Device}", id, caller.Id);
         return ReactOutcome.Reacted;
     }
@@ -462,10 +465,10 @@ public sealed partial class HubEngine
     /// Fork: the sender marks their own open page done with ✅, as when User's "I need help" is over:
     /// where the people it went to got it, its alert reads "Done by User", quietly.
     /// </summary>
-    private async Task DoneBySenderAsync(Device caller, PagerMessage page, Guid me, string myName,
+    private async Task<bool> DoneBySenderAsync(Device caller, PagerMessage page, Guid me, string myName,
         List<Device> devices, DateTime now, CancellationToken ct)
     {
-        if (!await _store.PagerMessageDoneAsync(caller.PatientId, page.Id, me, myName, now)) return;
+        if (!await _store.PagerMessageDoneAsync(caller.PatientId, page.Id, me, myName, now)) return false;
         PagerChanged(caller.PatientId);
         var phones = Phones(devices);
         var people = page.To is { } one ? phones.Where(p => p.Id == one) : phones.Where(p => p.Id != me);
@@ -481,12 +484,35 @@ public sealed partial class HubEngine
             await UpdatePersonAsync(person, update, caller.Id, devices, ct);
         }
         _log.LogInformation("Page {Page} done by its sender {Device}", page.Id, caller.Id);
+        return true;
     }
+
+    /// <summary>
+    /// Fork: who <paramref name="person"/> is to <paramref name="page"/> while it is open, for the
+    /// buttons on the alert of a reply or a tapback about it; <see cref="OpenPageRole.None"/> once it
+    /// is not, or for a reply.
+    /// </summary>
+    private static OpenPageRole RoleOn(PagerMessage? page, Guid person, DateTime now) =>
+        page is null || !page.IsOpen(now) ? OpenPageRole.None
+        : page.FromId == person ? OpenPageRole.Sender
+        : page.To is { } to && to != person ? OpenPageRole.None
+        : page.UntilTaken ? OpenPageRole.AskRecipient
+        : OpenPageRole.Recipient;
+
+    /// Why a page could not be marked done after all, as the hub has it now.
+    private static DoneOutcome LateOutcome(PagerMessage? current) => current switch
+    {
+        null => DoneOutcome.Unknown,
+        { CanceledAt: not null } => DoneOutcome.Canceled,
+        { DoneBy: null } => DoneOutcome.Ended,
+        _ => DoneOutcome.AlreadyDone,
+    };
 
     /// <summary>
     /// Marks page <paramref name="id"/> done, by the person of <paramref name="caller"/>, who must be one
     /// of those it went to. Its sender gets "User: ✅ Done" as they get a page, as loud; the people it
-    /// went to get an update in place of its alert, quietly, except on the device that asked.
+    /// went to get an update in place of its alert, quietly, except on the device that asked. Fork: its
+    /// sender may close it too, as with ✅ on it (from the ✅ Done on a reply's alert).
     /// </summary>
     public async Task<PageDone> PageDoneAsync(Device caller, Guid id, CancellationToken ct)
     {
@@ -494,24 +520,24 @@ public sealed partial class HubEngine
         var now = UtcNow;
         if (await StoredMessageAsync(caller.PatientId, id, now) is not { Reply: false } page)
             return new PageDone(DoneOutcome.Unknown, null);
-        if (PersonOf(caller, devices) is not { } me || page.FromId == me || page.To is { } to && to != me)
+        if (PersonOf(caller, devices) is not { } me || page.FromId != me && page.To is { } to && to != me)
             return new PageDone(DoneOutcome.NotYours, page);
         if (page.DoneBy is not null) return new PageDone(DoneOutcome.AlreadyDone, page);
         if (page.CanceledAt is not null) return new PageDone(DoneOutcome.Canceled, page);
         if (!page.IsOpen(now)) return new PageDone(DoneOutcome.Ended, page);
 
         var myName = UserName(devices.FirstOrDefault(d => d.Id == me) ?? caller);
+        if (page.FromId == me)
+        {
+            if (await DoneBySenderAsync(caller, page, me, myName, devices, now, ct))
+                return new PageDone(DoneOutcome.Done, page with { DoneBy = me, DoneByName = myName, DoneAt = now });
+            var latest = await StoredMessageAsync(caller.PatientId, id, now);
+            return new PageDone(LateOutcome(latest), latest);
+        }
         if (!await _store.PagerMessageDoneAsync(caller.PatientId, id, me, myName, now))
         {
             var current = await StoredMessageAsync(caller.PatientId, id, now);
-            var outcome = current switch
-            {
-                null => DoneOutcome.Unknown,
-                { CanceledAt: not null } => DoneOutcome.Canceled,
-                { DoneBy: null } => DoneOutcome.Ended,
-                _ => DoneOutcome.AlreadyDone,
-            };
-            return new PageDone(outcome, current);
+            return new PageDone(LateOutcome(current), current);
         }
         var done = page with { DoneBy = me, DoneByName = myName, DoneAt = now };
         await ReadQuietlyAsync(caller.PatientId, me, id, now);
