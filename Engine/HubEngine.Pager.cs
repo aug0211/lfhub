@@ -444,7 +444,6 @@ public sealed partial class HubEngine
             return ReactOutcome.NotYours;
         var myName = UserName(devices.FirstOrDefault(d => d.Id == me) ?? caller);
         await _store.SetPagerReactionAsync(id, me, myName, emoji, now);
-        NoteAlertsGone(caller.Id, [id]); // Fork: the app takes the page's alert away as its person reacts
         PagerChanged(caller.PatientId);
         if (emoji is null) return ReactOutcome.Removed;
 
@@ -710,9 +709,10 @@ public sealed partial class HubEngine
     }
 
     /// <summary>
-    /// Fork: the pages whose alert is gone from a device, for a day: opened, answered or marked done
-    /// there, read there in the chat, which takes it away, or cleared from Notification Center. Their
-    /// updates and cancels skip that device. In memory: after a restart they go where the page went.
+    /// Fork: the pages whose alert is gone from a device, for a day: opened or read there, as the app
+    /// takes a read page's alert away, or cleared from Notification Center. Their updates and cancels
+    /// skip that device, as they do the device that marked the page done. In memory: after a restart
+    /// they go where the page went.
     /// </summary>
     private readonly ConcurrentDictionary<(Guid Page, Guid Device), DateTime> _alertsGone = new();
 
