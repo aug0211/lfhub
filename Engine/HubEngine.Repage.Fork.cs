@@ -33,8 +33,8 @@ public sealed partial class HubEngine
     /// Fork: pages <paramref name="page"/> again after <see cref="RepageAfter"/> to those of
     /// <paramref name="people"/> who have not read it by then, each with their own receipt token.
     /// </summary>
-    private void RepageLater(Guid patientId, PagePush page, IReadOnlyDictionary<Guid, string> receipts,
-        IReadOnlyCollection<Guid> people)
+    private void RepageLater(Guid patientId, PagePush page, Dictionary<Guid, string> receipts,
+        List<Guid> people)
     {
         if (!RepageUnread || page.Kind != PageKind.Page || people.Count == 0) return;
         var id = Guid.NewGuid();
@@ -44,8 +44,8 @@ public sealed partial class HubEngine
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
-    private async Task RepageAsync(Guid patientId, PagePush page, IReadOnlyDictionary<Guid, string> receipts,
-        IReadOnlyCollection<Guid> people)
+    private async Task RepageAsync(Guid patientId, PagePush page, Dictionary<Guid, string> receipts,
+        List<Guid> people)
     {
         try
         {
