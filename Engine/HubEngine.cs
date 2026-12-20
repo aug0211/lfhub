@@ -95,6 +95,9 @@ public sealed partial class HubEngine : BackgroundService
     /// </summary>
     public bool NewestReading { get; init; }
 
+    /// Fork: with Dexcom Share and Nightscout, BG from Nightscout first (PatientState.NightscoutFirst).
+    public bool NightscoutFirst { get; init; }
+
     private HttpClient? _sourceHttp;
     private HttpMessageInvoker? _sourceSockets;
 
@@ -741,6 +744,7 @@ public sealed partial class HubEngine : BackgroundService
                 UtcNow = () => engine.UtcNow,
                 LastKnownReading = p.LastReading,
                 NewestReading = engine.NewestReading,
+                NightscoutFirst = engine.NightscoutFirst, // Fork
             };
             SavedReading = p.LastReading;
             if (p.NightscoutUrl is null || !engine.FollowStreams) return;

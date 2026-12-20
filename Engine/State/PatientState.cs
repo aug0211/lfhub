@@ -287,6 +287,8 @@ public sealed partial class PatientState : IDisposable
 
         if (_dexcom is null)
             await FetchNsBgAsync([], days, bgUpdateDelay, zone, ct);
+        else if (NightscoutFirst && _rest is not null) // Fork: Nightscout first, Share as its fallback
+            await FetchNightscoutFirstAsync(_dexcom, days, bgUpdateDelay, zone, ct);
         else
             await FetchDexcomBgAsync(_dexcom, days, bgUpdateDelay, zone, ct);
     }

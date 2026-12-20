@@ -57,7 +57,7 @@ public sealed record AlarmTextContext(string? Direction = null, string? CgmSenso
 public static class AlarmEvaluator
 {
     private const double MgdlToMmol = 1.0 / 18.01559;
-    private const int MinDisplayGlucose = 39;
+    private const int MinDisplayGlucose = 40; // Fork: Trio records below range as 40, so 40 reads LOW
     private const int MaxDisplayGlucose = 400;
 
     /// <summary>

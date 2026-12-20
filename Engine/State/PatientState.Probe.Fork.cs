@@ -24,9 +24,10 @@ public sealed partial class PatientState
 
     /// <summary>
     /// A reading Nightscout has first is the patient's BG at once: Nightscout is the only BG source,
-    /// or with Dexcom Share, Nightscout's newer readings come first (<see cref="NewestReading"/>).
+    /// or with Dexcom Share, Nightscout comes first (<see cref="NightscoutFirst"/>), or its newer
+    /// readings do (<see cref="NewestReading"/>).
     /// </summary>
-    public bool CanProbe => _rest is not null && (_dexcom is null || NewestReading);
+    public bool CanProbe => _rest is not null && (_dexcom is null || NightscoutFirst || NewestReading);
 
     /// The newest reading Nightscout has returned, while the next one is due at <paramref name="now"/>; else null.
     public DateTime? ProbeAfter(DateTime now)
