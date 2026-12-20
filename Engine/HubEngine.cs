@@ -578,18 +578,20 @@ public sealed partial class HubEngine : BackgroundService
             return;
 
         if (state.BuildSnapshot(settings, now) is not { } snapshot) return;
+        var meal = MealForLiveActivity(device, now); // Fork: the meal reminder's countdown
+        NoteMealShown(device, meal, now); // Fork
 
         if (la.RenewBy is { } renewBy && now >= renewBy && RenewalStartDue(device, now)) // Fork: RenewalStartDue
         {
             _lastRenewalAttempt[device.Id] = now;
-            await RenewLiveActivityAsync(device, snapshot, ct);
+            await RenewLiveActivityAsync(device, snapshot, ct, meal); // Fork: meal
             return;
         }
 
         if (la.Token is null) return;
 
         snapshot["showRenewalOverlay"] = la.RenewalFailed;
-        var fingerprint = snapshot.ToJsonString();
+        var fingerprint = snapshot.ToJsonString() + MealFingerprint(meal, now); // Fork: + the meal
         if (fingerprint == la.LastFingerprint && la.LastPushAt is { } last && now - last < LiveActivityHeartbeat)
             return;
 
@@ -598,7 +600,7 @@ public sealed partial class HubEngine : BackgroundService
             ["timestamp"] = Unix(now),
             ["event"] = "update",
             ["stale-date"] = StaleDate(snapshot),
-            ["content-state"] = ContentState(snapshot, now),
+            ["content-state"] = WithMeal(ContentState(snapshot, now), meal), // Fork: meal
         };
         var result = await _apns.SendLiveActivityAsync(device.Apns, la.Token, aps, ct);
         await _store.RecordLiveActivityPushAsync(device.Id, fingerprint, result.Status, result.Delivered,
@@ -616,7 +618,8 @@ public sealed partial class HubEngine : BackgroundService
     /// one's token; the app ends the old one when it adopts the new. The deadline
     /// stays where it is until then, so the renewal is retried every 30 minutes.
     /// </summary>
-    private async Task RenewLiveActivityAsync(Device device, JsonObject snapshot, CancellationToken ct)
+    private async Task RenewLiveActivityAsync(Device device, JsonObject snapshot, CancellationToken ct,
+        JsonObject? meal = null) // Fork: meal
     {
         var la = device.LiveActivity;
         if (la.PushToStartToken is null)
@@ -635,7 +638,7 @@ public sealed partial class HubEngine : BackgroundService
             ["stale-date"] = StaleDate(snapshot),
             ["attributes-type"] = "GlucoseLiveActivityAttributes",
             ["attributes"] = new JsonObject { ["title"] = "LoopFollow" },
-            ["content-state"] = ContentState(snapshot, now),
+            ["content-state"] = WithMeal(ContentState(snapshot, now), meal), // Fork: meal
             // The start asks iOS for the activity's update token, which the app reports.
             ["input-push-token"] = 1,
             // iOS drops a start without an alert. blank.wav is the silent sound in LoopFollow's bundle.
