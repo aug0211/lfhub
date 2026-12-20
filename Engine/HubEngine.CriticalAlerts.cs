@@ -38,6 +38,13 @@ public sealed partial class HubEngine
         return notCritical is null;
     }
 
+    /// <summary>
+    /// Fork: the alarm went to the phone as a critical alert, as <see cref="CriticalForPhone"/> decides,
+    /// without its log: the phone rang no system alarm for it.
+    /// </summary>
+    private static bool RangAsCriticalAlert(Device phone, ActiveAlarm alarm) =>
+        alarm.Ring && CriticalOnPhone(phone, alarm.AlarmId) && CriticalAllowed(phone) == true;
+
     /// Whether the phone says iOS lets LoopFollow deliver critical alerts; null while it has not said.
     private static bool? CriticalAllowed(Device phone) =>
         phone.ClientSettings[CriticalAllowedKey] is JsonValue value && value.TryGetValue<bool>(out var allowed)

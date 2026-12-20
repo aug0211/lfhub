@@ -52,6 +52,27 @@ public class CriticalAlertTests
             Assert.EndsWith(logged, Assert.Single(GoesAs(h)), StringComparison.Ordinal);
     }
 
+    /// Fork: a critical alert rings no system alarm, so silencing it from the app sends the phone no
+    /// stop, which would only show the alarm again, with no buttons, where its alert was just answered.
+    [Fact]
+    public async Task SilencedCriticalAlert_SendsThePhoneNoStop()
+    {
+        var low = Low();
+        var h = new EngineHarness();
+        var phone = h.AlarmDevice([low], edit: r => r.ClientSettings = Critical(true, low.Id));
+        h.Readings(90, 70);
+        await h.ReconcileAsync();
+        await h.NewDataAsync();
+        Assert.True(Assert.Single(h.Apns.Alarms).Critical);
+
+        var snoozed = low.Clone();
+        snoozed.SnoozedUntil = h.Now.AddMinutes(10);
+        h.Store.SetAlarms(phone.Id, [snoozed], new AlarmConfiguration());
+        await h.FromAppAsync();
+        Assert.Empty(h.Apns.Stops);
+        Assert.Contains("no system alarm to stop", h.Logs.Logger.Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ListedAlarm_BeforeThePhoneSaysItAllowsCritical_IsTimeSensitive()
     {

@@ -417,6 +417,16 @@ public sealed partial class HubEngine
     /// </summary>
     private async Task StopRingingAsync(Device device, ActiveAlarm alarm, AlarmStopReason reason, CancellationToken ct)
     {
+        // Fork: an alarm silenced from the app that went to the phone as a critical alert rang no
+        // system alarm there, and its alert was just answered: a stop would only show the alarm
+        // again, with no buttons. The phone's watch is stopped all the same.
+        if (reason == AlarmStopReason.Silenced && RangAsCriticalAlert(device, alarm))
+        {
+            _log.LogInformation("Alarm {Alarm} on {Device} went as a critical alert: no system alarm to stop",
+                alarm.AlarmId, device.Id);
+            await MirrorStopAsync(device, alarm, reason, ct);
+            return;
+        }
         var result = await _apns.SendAlarmStopAsync(device.Apns!, alarm.AlarmId, alarm.Title, alarm.Subtitle,
             alarm.Body, reason, ct);
         await TrackPushAsync(device.Id, result, PushKind.Device);
