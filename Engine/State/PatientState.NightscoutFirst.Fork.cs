@@ -5,12 +5,11 @@ namespace LFHub.Engine.State;
 
 /// <summary>
 /// Fork: with Dexcom Share and Nightscout both, and <see cref="NightscoutFirst"/>, BG comes from
-/// Nightscout, which has each reading a few seconds after it is taken, as the loop that uploads it
-/// to both does, and with the loop's own values: below range as 40, as Trio records it. Share's
-/// readings fill in only once Nightscout's newest is <see cref="ShareFallbackAfter"/> old, as when
-/// the uploader stopped. While Share lacks Nightscout's newest reading, it is asked for its newest
-/// every <see cref="ShareCheckEvery"/>, so the log shows how long after each reading was taken each
-/// source had it.
+/// Nightscout, which has each reading about five seconds after it is taken, with the loop's own values:
+/// below range as 40, as Trio records it. Share is asked only once Nightscout's newest is
+/// <see cref="ShareFallbackAfter"/> old, as when the uploader stopped, and its newer readings fill in.
+/// A 32-minute race on Dec 20, 2026, both asked every 2 s, found Share no faster: both had each reading
+/// on the same ask, and Trio uploads to both at once. The log times each source's newest reading.
 /// </summary>
 public sealed partial class PatientState
 {
@@ -20,26 +19,11 @@ public sealed partial class PatientState
     /// Fork: how old Nightscout's newest reading may be before Share's newer readings fill in.
     internal static readonly TimeSpan ShareFallbackAfter = TimeSpan.FromMinutes(6);
 
-    /// Fork: how often Share is asked for its newest while it lacks Nightscout's.
-    internal static readonly TimeSpan ShareCheckEvery = TimeSpan.FromSeconds(15);
-
-    /// Fork: the most times Share is asked for one reading: five minutes' worth.
-    private const int ShareChecksPerReading = 20;
-
-    /// Fork: the waits between Share checks; replaceable for tests.
-    internal Func<TimeSpan, Task> ShareCheckDelay { get; init; } = delay => Task.Delay(delay);
-
     /// Fork: each source's newest reading the log has timed, by name, as Unix seconds.
     private readonly Dictionary<string, double> _timedNewest = new(StringComparer.Ordinal);
 
-    /// Fork: the Share check under way, if any.
-    private Task? _shareCheck;
-
     private const string NightscoutSource = "Nightscout";
     private const string ShareSource = "Dexcom Share";
-
-    /// Fork: for tests: the Share check under way, finished.
-    internal Task ShareCheckAsync() => _shareCheck ?? Task.CompletedTask;
 
     /// Fork: BG with Nightscout first; Share fills in once Nightscout has had nothing for six minutes.
     private async Task FetchNightscoutFirstAsync(DexcomShare dexcom, int days, int bgUpdateDelay, TimeZoneInfo zone,
@@ -53,8 +37,6 @@ public sealed partial class PatientState
             if (now - ns[0].Date < ShareFallbackAfter.TotalSeconds)
             {
                 ProcessBg(ns, days, bgUpdateDelay);
-                StartRace(dexcom, ns[0]);
-                CheckShareFor(dexcom, ns[0]);
                 return;
             }
         }
@@ -142,128 +124,5 @@ public sealed partial class PatientState
             _log.LogInformation("{Source} has the reading of {At} UTC ({Mgdl} mg/dL), {Lag} s after it was taken",
                 source, Swift.FromUnix(newest.Date).ToString("HH:mm:ss", CultureInfo.InvariantCulture), newest.Sgv,
                 lag.ToString("F1", CultureInfo.InvariantCulture));
-    }
-
-    /// <summary>
-    /// Fork: while Share lacks <paramref name="nsNewest"/>, asks it for its newest every
-    /// <see cref="ShareCheckEvery"/>, five minutes at most, one check at a time, so the log times it.
-    /// </summary>
-    private void CheckShareFor(DexcomShare dexcom, Reading nsNewest)
-    {
-        lock (_lock)
-        {
-            if (_race is { IsCompleted: false }) return; // Fork: the race asks Share itself
-            if (_timedNewest.TryGetValue(ShareSource, out var shareNewest)
-                && shareNewest >= nsNewest.Date - SameReadingSeconds) return;
-            if (_shareCheck is { IsCompleted: false }) return;
-            _shareCheck = CheckShareAsync(dexcom, nsNewest);
-        }
-    }
-
-    private async Task CheckShareAsync(DexcomShare dexcom, Reading nsNewest)
-    {
-        await Task.Yield();
-        try
-        {
-            for (var i = 0; i < ShareChecksPerReading; i++)
-            {
-                if (await ShareReadingsAsync(dexcom, 2, CancellationToken.None) is not { Count: > 0 } share) return;
-                NoteArrival(ShareSource, share[0], Swift.Unix(UtcNow()));
-                if (share[0].Date >= nsNewest.Date - SameReadingSeconds) return;
-                await ShareCheckDelay(ShareCheckEvery);
-            }
-            _log.LogInformation("Dexcom Share did not have the reading of {At} UTC within {Minutes} min",
-                Swift.FromUnix(nsNewest.Date).ToString("HH:mm:ss", CultureInfo.InvariantCulture),
-                ShareChecksPerReading * (int)ShareCheckEvery.TotalSeconds / 60);
-        }
-        catch (Exception ex)
-        {
-            _log.LogWarning("Dexcom Share check failed: {Error}", ex.GetType().Name);
-        }
-    }
-
-    /// <summary>
-    /// Fork, for a while only: until <see cref="SourceRaceUntil"/>, both sources are asked for each
-    /// reading every <see cref="RaceEvery"/> from just before it is due until each has it, and the log
-    /// gives, per reading, how long after it was taken each one had it, so the faster can be chosen.
-    /// </summary>
-    public DateTime? SourceRaceUntil { get; init; }
-
-    /// Fork: how often each source is asked during the race.
-    private static readonly TimeSpan RaceEvery = TimeSpan.FromSeconds(2);
-
-    /// Fork: the race under way, if any; one for the whole while.
-    private Task? _race;
-
-    private void StartRace(DexcomShare dexcom, Reading last)
-    {
-        if (SourceRaceUntil is not { } until || UtcNow() >= until) return;
-        lock (_lock)
-        {
-            if (_race is not null) return;
-            _race = RaceAsync(dexcom, last.Date + 300, until);
-        }
-    }
-
-    private async Task RaceAsync(DexcomShare dexcom, double due, DateTime until)
-    {
-        await Task.Yield();
-        _log.LogInformation("Source race: Nightscout and Dexcom Share asked every {Seconds} s for each reading until {Until} UTC",
-            (int)RaceEvery.TotalSeconds, until.ToString("HH:mm:ss", CultureInfo.InvariantCulture));
-        try
-        {
-            while (UtcNow() < until)
-            {
-                var wait = due - 3 - Swift.Unix(UtcNow());
-                if (wait > 0) await Task.Delay(TimeSpan.FromSeconds(wait));
-                Reading? fromNs = null, fromShare = null;
-                double nsLag = double.NaN, shareLag = double.NaN;
-                var started = Swift.Unix(UtcNow());
-                while ((fromNs is null || fromShare is null) && Swift.Unix(UtcNow()) - started < 120)
-                {
-                    if (fromNs is null && await NightscoutNewestAsync() is { } n && n.Date > due - 150)
-                    {
-                        fromNs = n;
-                        nsLag = Swift.Unix(UtcNow()) - n.Date;
-                    }
-                    if (fromShare is null && await ShareReadingsAsync(dexcom, 1, CancellationToken.None) is [var s, ..]
-                        && s.Date > due - 150)
-                    {
-                        fromShare = s;
-                        shareLag = Swift.Unix(UtcNow()) - s.Date;
-                    }
-                    if (fromNs is null || fromShare is null) await Task.Delay(RaceEvery);
-                }
-                var taken = fromNs?.Date ?? fromShare?.Date ?? due;
-                _log.LogInformation(
-                    "Source race, reading of {At} UTC: Nightscout {NsLag} s ({NsMgdl} mg/dL), Dexcom Share {ShareLag} s ({ShareMgdl} mg/dL), asked every {Every} s",
-                    Swift.FromUnix(taken).ToString("HH:mm:ss", CultureInfo.InvariantCulture),
-                    fromNs is null ? "none in 120" : nsLag.ToString("F1", CultureInfo.InvariantCulture), fromNs?.Sgv,
-                    fromShare is null ? "none in 120" : shareLag.ToString("F1", CultureInfo.InvariantCulture), fromShare?.Sgv,
-                    (int)RaceEvery.TotalSeconds);
-                due = taken + 300;
-            }
-            _log.LogInformation("Source race over");
-        }
-        catch (Exception ex)
-        {
-            _log.LogWarning("Source race failed: {Error}", ex.GetType().Name);
-        }
-    }
-
-    /// Fork: Nightscout's newest reading, by a small query; null when it could not be read.
-    private async Task<Reading?> NightscoutNewestAsync()
-    {
-        var query = new Dictionary<string, string> { ["count"] = "2", ["find[type][$ne]"] = "cal" };
-        List<Reading>? entries;
-        try
-        {
-            entries = DecodeEntries(await GetAsync("sgv", "/api/v1/entries.json", query, CancellationToken.None));
-        }
-        catch (FetchFailed)
-        {
-            return null;
-        }
-        return entries is { Count: > 0 } ? entries.MaxBy(r => r.Date) : null;
     }
 }

@@ -58,7 +58,6 @@ builder.Services.AddSingleton(sp => new HubEngine(sp.GetRequiredService<IHubStor
     AlertPerReading = alertPerReading,
     NewestReading = newestReading,
     NightscoutFirst = nightscoutFirst,
-    SourceRaceUntil = DateTime.UtcNow.AddMinutes(32), // Fork, for a while only: Nightscout and Share race
     ProbeReadings = probeReadings,
 });
 builder.Services.AddHostedService(sp => sp.GetRequiredService<HubEngine>());
