@@ -36,6 +36,28 @@ public sealed partial class HubEngine
     /// </summary>
     internal static readonly TimeSpan WatchEscalateAfter = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// Fork: how long an alarm the watch took first, the phone locked, may ring unanswered there before
+    /// the phone rings too: the watch may be where no one feels it.
+    /// </summary>
+    internal static readonly TimeSpan PhoneEscalateAfter = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Fork: an alarm push the watch took first, the phone locked, that the phone may still need: until
+    /// <see cref="CheckAt"/> the watch may confirm it, or say it is locked (<see cref="Locked"/>), and once
+    /// <see cref="Confirmed"/>, the alarm may still go unanswered.
+    /// </summary>
+    private sealed record PhoneHold(Guid PatientId, ActiveAlarm Alarm, string ReceiptHash, DateTime CheckAt,
+        bool Confirmed, bool Locked);
+
+    private readonly ConcurrentDictionary<(Guid Phone, Guid Alarm), PhoneHold> _phoneHolds = new();
+
+    /// Fork: the firing of each phone alarm that went to the watch first.
+    private readonly ConcurrentDictionary<(Guid Phone, Guid Alarm), DateTime> _watchFirst = new();
+
+    /// Fork: the firing of each such alarm the phone got too: its later pushes go to the phone, as before.
+    private readonly ConcurrentDictionary<(Guid Phone, Guid Alarm), DateTime> _phoneJoined = new();
+
     /// How long a watch invite works: the watch joins with it at once.
     internal static readonly TimeSpan WatchInviteLifetime = TimeSpan.FromMinutes(10);
 
@@ -157,6 +179,7 @@ public sealed partial class HubEngine
     /// </summary>
     private async Task WatchHoldsAsync(Device listed, CancellationToken ct)
     {
+        await PhoneHoldsAsync(listed, ct); // Fork: the watch first, the phone locked
         foreach (var (key, hold) in _watchHolds)
         {
             if (key.Phone != listed.Id) continue;
@@ -203,10 +226,10 @@ public sealed partial class HubEngine
     /// The phone's alarm to its watch as a plain notification. Its delivery receipt counts for the
     /// phone's firing, so an alarm whose sound does not repeat is not sent again once either one has it.
     /// </summary>
-    private async Task AlarmToWatchAsync(Device phone, Device watch, ActiveAlarm alarm, string why,
-        CancellationToken ct)
+    private async Task<(string? Receipt, PushResult? Result)> AlarmToWatchAsync(Device phone, Device watch,
+        ActiveAlarm alarm, string why, CancellationToken ct)
     {
-        if (watch.Apns is not { } apns) return;
+        if (watch.Apns is not { } apns) return (null, null);
         var receipt = await NewReceiptAsync(phone.Id, alarm.AlarmId, alarm.FiredAt);
         var critical = watch.CriticalAlerts && CriticalOnPhone(phone, alarm.AlarmId);
         var result = await _apns.SendAlarmAsync(apns, alarm.AlarmId, alarm.Title, alarm.Subtitle, alarm.Body,
@@ -218,12 +241,136 @@ public sealed partial class HubEngine
             _watchAlarms[(watch.Id, alarm.AlarmId)] = alarm;
             _log.LogInformation("Alarm {Alarm} of {Device} delivered to its watch {Watch} as {Level}: {Why}",
                 alarm.AlarmId, phone.Id, watch.Id, critical ? "a critical alert" : "time sensitive", why);
+            return (receipt, result);
         }
-        else
+        _log.LogWarning("Alarm {Alarm} of {Device} to its watch {Watch} failed: {Status}", alarm.AlarmId,
+            phone.Id, watch.Id, result.Status);
+        return (null, result);
+    }
+
+    /// <summary>
+    /// Fork: while the phone is locked, as its app says (<see cref="PhoneKnownLocked"/>), an alarm push
+    /// goes to the watch it names first, where the person wears it. The phone gets it too once the watch
+    /// says it is locked, off the wrist, does not confirm it within <see cref="WatchHoldFor"/>, or the alarm
+    /// rings unanswered on it for <see cref="PhoneEscalateAfter"/> (<see cref="PhoneHoldsAsync"/>); from
+    /// then on the firing's pushes go to the phone, and its watch, as before. True when the watch took
+    /// this push in the phone's place; false sends it to the phone. A phone that never said whether it
+    /// is locked gets its alarms first, as before.
+    /// </summary>
+    private async Task<bool> AlarmToWatchFirstAsync(Device phone, ActiveAlarm alarm, CancellationToken ct)
+    {
+        try
         {
-            _log.LogWarning("Alarm {Alarm} of {Device} to its watch {Watch} failed: {Status}", alarm.AlarmId,
-                phone.Id, watch.Id, result.Status);
+            if (!PhoneKnownLocked(phone.Id) || await LinkedWatchAsync(phone) is not { Apns: not null } watch)
+                return false;
+            var key = (phone.Id, alarm.AlarmId);
+            if (_phoneJoined.TryGetValue(key, out var joined) && joined == alarm.FiredAt) return false;
+            var (receipt, result) = await AlarmToWatchAsync(phone, watch, alarm, "the phone is locked: the watch first", ct);
+            if (receipt is null || result is null) return false;
+            _watchFirst[key] = alarm.FiredAt;
+            var hold = new PhoneHold(phone.PatientId, alarm, AlarmReceipts.Hash(receipt), UtcNow + WatchHoldFor, false, false);
+            // A repeat keeps the hold the watch confirmed, so the minute runs from the firing.
+            _phoneHolds.AddOrUpdate(key, hold,
+                (_, old) => old.Alarm.FiredAt == alarm.FiredAt && old.Confirmed ? old : hold);
+            KickLater(phone.PatientId, WatchHoldFor);
+            KickLater(phone.PatientId, alarm.FiredAt + PhoneEscalateAfter - UtcNow);
+            if (!await _store.RecordAlarmPushAsync(phone.Id, alarm.AlarmId, alarm.FiredAt, UtcNow, result.Status))
+                _log.LogInformation("Alarm {Alarm} on {Device} was handled while its push was sent", alarm.AlarmId,
+                    phone.Id);
+            return true;
         }
+        catch (Exception ex)
+        {
+            _log.LogWarning("Alarm {Alarm} of {Device} to its watch first failed: {Message}; the phone gets it",
+                alarm.AlarmId, phone.Id, ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Fork: a watch that got an alarm push while locked, off the wrist, says so (POST
+    /// /v1/receipt/{token}/locked): the phone gets the alarm at once. False for a token no hold has.
+    /// </summary>
+    public bool AlarmOnLockedWatch(string token)
+    {
+        var hash = AlarmReceipts.Hash(token);
+        foreach (var (key, hold) in _phoneHolds)
+        {
+            if (hold.ReceiptHash != hash) continue;
+            if (!hold.Confirmed && _phoneHolds.TryUpdate(key, hold with { Locked = true }, hold))
+            {
+                _log.LogInformation("Alarm {Alarm} reached the watch of {Device} locked: the phone gets it",
+                    key.Alarm, key.Phone);
+                Kick(hold.PatientId);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Fork: the alarm pushes the watch took first that it did not confirm in time, or said it got
+    /// locked, or that no one answered there for <see cref="PhoneEscalateAfter"/>, go to the phone. Runs
+    /// with each check of the patient; a hold is dropped once its firing is no longer the phone's
+    /// sounding alarm (handled, cleared, rung out or replaced).
+    /// </summary>
+    private async Task PhoneHoldsAsync(Device listed, CancellationToken ct)
+    {
+        foreach (var (key, hold) in _phoneHolds)
+        {
+            if (key.Phone != listed.Id) continue;
+            if (await _store.DeviceAsync(listed.Id) is not { ActiveAlarm: { } active } phone
+                || active.AlarmId != hold.Alarm.AlarmId || active.FiredAt != hold.Alarm.FiredAt)
+            {
+                _phoneHolds.TryRemove(KeyValuePair.Create(key, hold));
+                continue;
+            }
+            var now = UtcNow;
+            if (hold.Locked)
+            {
+                await JoinPhoneAsync(phone, active, hold, "the watch is locked", ct);
+                continue;
+            }
+            if (now < hold.CheckAt) continue;
+            var current = hold;
+            if (!current.Confirmed)
+            {
+                // A receipt kept unused, or one that went missing with no delivery recorded: unconfirmed.
+                if (await _store.ReceiptOutstandingAsync(current.ReceiptHash) || active.DeliveredAt is null)
+                {
+                    await JoinPhoneAsync(phone, active, current, "the watch did not confirm it", ct);
+                    continue;
+                }
+                current = current with { Confirmed = true, CheckAt = current.Alarm.FiredAt + PhoneEscalateAfter };
+                if (!_phoneHolds.TryUpdate(key, current, hold) || now < current.CheckAt) continue;
+            }
+            await JoinPhoneAsync(phone, active, current, "it rings unanswered on the watch", ct);
+        }
+    }
+
+    /// <summary>
+    /// Fork: the held alarm goes to the phone, as the phone's own alarm, and so do the rest of its
+    /// firing's pushes. One unanswered on the watch keeps going to the watch too.
+    /// </summary>
+    private async Task JoinPhoneAsync(Device phone, ActiveAlarm active, PhoneHold hold, string why, CancellationToken ct)
+    {
+        var key = (phone.Id, hold.Alarm.AlarmId);
+        _phoneHolds.TryRemove(KeyValuePair.Create(key, hold));
+        _phoneJoined[key] = hold.Alarm.FiredAt;
+        if (hold.Confirmed) _watchJoined[key] = hold.Alarm.FiredAt;
+        _log.LogInformation("Alarm {Alarm} of {Device} goes to the phone: {Why}", hold.Alarm.AlarmId, phone.Id, why);
+        await DeliverAlarmAsync(phone, active, ct);
+    }
+
+    /// <summary>
+    /// Fork: the alarm's firing went to the watch alone, the phone locked: the phone has no alert or
+    /// system alarm of it.
+    /// </summary>
+    private bool WentToWatchOnly(Device phone, ActiveAlarm alarm)
+    {
+        var key = (phone.Id, alarm.AlarmId);
+        return _watchFirst.TryGetValue(key, out var first) && first == alarm.FiredAt
+            && !(_phoneJoined.TryGetValue(key, out var joined) && joined == alarm.FiredAt);
     }
 
     /// The phone lists the alarm in <see cref="CriticalAlarmsKey"/>: it sounds as a critical alert there.

@@ -1081,8 +1081,8 @@ public sealed partial class HubEngine
     private bool AppOpen(Guid deviceId) =>
         _appsOpen.TryGetValue(deviceId, out var at) && UtcNow - at < AppOpenFor;
 
-    /// <summary>Fork: phones that said they are unlocked, with when; one that says it locked leaves.</summary>
-    private readonly ConcurrentDictionary<Guid, DateTime> _phonesUnlocked = new();
+    /// <summary>Fork: what each phone last said, unlocked or locked, and when; a phone that said nothing has none.</summary>
+    private readonly ConcurrentDictionary<Guid, (bool Unlocked, DateTime At)> _phoneLocks = new();
 
     /// <summary>
     /// Fork: how long a phone's word that it is unlocked holds. It says so again while it stays unlocked,
@@ -1091,18 +1091,23 @@ public sealed partial class HubEngine
     internal static readonly TimeSpan UnlockedFor = TimeSpan.FromMinutes(10);
 
     /// <summary>Fork: the phone is unlocked, as its app says, or locked.</summary>
-    public void NotePhoneUnlocked(Guid deviceId, bool unlocked)
-    {
-        if (unlocked) _phonesUnlocked[deviceId] = UtcNow;
-        else _phonesUnlocked.TryRemove(deviceId, out _);
-    }
+    public void NotePhoneUnlocked(Guid deviceId, bool unlocked) => _phoneLocks[deviceId] = (unlocked, UtcNow);
 
     /// <summary>
     /// Fork: the person is on their phone: it is unlocked, or LoopFollow is open on it. Their pages go
     /// to the phone, not the watch.
     /// </summary>
     private bool PhoneInUse(Guid deviceId) =>
-        AppOpen(deviceId) || _phonesUnlocked.TryGetValue(deviceId, out var at) && UtcNow - at < UnlockedFor;
+        AppOpen(deviceId)
+        || _phoneLocks.TryGetValue(deviceId, out var said) && said.Unlocked && UtcNow - said.At < UnlockedFor;
+
+    /// <summary>
+    /// Fork: the phone said it is locked, or said it was unlocked too long ago to hold, and LoopFollow is
+    /// not open on it: the person is not on it. False for a phone that never said, as an older app's.
+    /// </summary>
+    private bool PhoneKnownLocked(Guid deviceId) =>
+        !AppOpen(deviceId) && _phoneLocks.TryGetValue(deviceId, out var said)
+        && (!said.Unlocked || UtcNow - said.At >= UnlockedFor);
 
     /// <summary>
     /// A person's page goes to their watch, or their phone without one. With LoopFollow open on the

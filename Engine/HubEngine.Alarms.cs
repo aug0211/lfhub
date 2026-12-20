@@ -370,6 +370,7 @@ public sealed partial class HubEngine
     /// </summary>
     private async Task DeliverAlarmAsync(Device device, ActiveAlarm alarm, CancellationToken ct)
     {
+        if (await AlarmToWatchFirstAsync(device, alarm, ct)) return; // Fork: the watch first while the phone is locked
         var receipt = await NewReceiptAsync(device.Id, alarm.AlarmId, alarm.FiredAt);
         var critical = CriticalForPhone(device, alarm); // Fork: a critical alert with iOS's critical sound.
         var result = await _apns.SendAlarmAsync(device.Apns!, alarm.AlarmId, alarm.Title, alarm.Subtitle, alarm.Body,
@@ -417,6 +418,14 @@ public sealed partial class HubEngine
     /// </summary>
     private async Task StopRingingAsync(Device device, ActiveAlarm alarm, AlarmStopReason reason, CancellationToken ct)
     {
+        // Fork: an alarm that went to the watch alone, the phone locked, has nothing on the phone to stop.
+        if (WentToWatchOnly(device, alarm))
+        {
+            _log.LogInformation("Alarm {Alarm} on {Device} went to its watch alone: nothing to stop on the phone",
+                alarm.AlarmId, device.Id);
+            await MirrorStopAsync(device, alarm, reason, ct);
+            return;
+        }
         // Fork: an alarm silenced from the app that went to the phone as a critical alert rang no
         // system alarm there, and its alert was just answered: a stop would only show the alarm
         // again, with no buttons. The phone's watch is stopped all the same.

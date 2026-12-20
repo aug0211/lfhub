@@ -441,6 +441,17 @@ public static partial class HubApi
             return Results.NoContent();
         });
 
+        // Fork: a watch that got an alarm push while locked, off the wrist, says so with the push's receipt
+        // token, which stays unused: the phone gets the alarm at once.
+        v1.MapPost("/receipt/{token}/locked", (string token, HttpContext ctx, HubEngine engine) =>
+        {
+            if (!clipFetches.TryTake(ClientAddress.Of(ctx)) || !allClipFetches.TryTake("clip"))
+                return TooManyRequests(ctx, "too many receipts");
+            return AlarmReceipts.IsWellFormed(token) && engine.AlarmOnLockedWatch(token)
+                ? Results.NoContent()
+                : Results.Problem("unknown or expired receipt", statusCode: 404);
+        });
+
         // Fork: the phone is unlocked or locked, as its app says: an unlocked phone is in use, and its
         // person's pages go to it rather than their watch.
         v1.MapPost("/device/unlocked", async (PhoneUnlockedRequest req, HttpContext ctx, HubStore store, HubEngine engine) =>
