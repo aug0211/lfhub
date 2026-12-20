@@ -230,6 +230,7 @@ public sealed partial class HubEngine
                 Bg = PagerBg(p, at),
                 OnOpenPage = RoleOn(answeredPage, p.Id, at),
             }, devices, ct)));
+        RepageLater(sender.PatientId, page, receipts, targets.Select(t => t.Id).ToList()); // Fork: still unread a minute on, it goes again
         // A reply reads the page it answers.
         if (replyTo is { } answeredId && from is { } replier) await ReadQuietlyAsync(sender.PatientId, replier, answeredId, at);
         PagerChanged(sender.PatientId);
