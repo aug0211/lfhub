@@ -107,6 +107,9 @@ public sealed record PagerPersonEntry(Guid Id, string Name, bool Me, bool HasWat
 
 public sealed record PagerPeopleResponse(IEnumerable<PagerPersonEntry> People);
 
+/// <summary>Fork: POST /v1/readings/deleted: the time of the reading the phone deleted from Nightscout, Unix seconds.</summary>
+public sealed record ReadingDeletedRequest(double? At);
+
 public static partial class HubApi
 {
     /// <summary>
@@ -218,6 +221,48 @@ public static partial class HubApi
         });
 
         MapPager(v1, time);
+        MapReadings(v1, time);
+    }
+
+    /// Fork: how far ahead of the hub's clock a deleted reading's time may be, for a phone's clock that runs fast.
+    private static readonly TimeSpan DeletedReadingSkew = TimeSpan.FromMinutes(1);
+
+    /// Fork: how old a deleted reading may be: the readings the hub holds go back no further.
+    private static readonly TimeSpan DeletedReadingMaxAge = TimeSpan.FromDays(2);
+
+    /// <summary>
+    /// Fork: POST /v1/readings/deleted: the phone deleted a bogus reading from Nightscout with its own
+    /// Nightscout token. The hub checks with its own read that Nightscout no longer has it, then drops it
+    /// from every source, Dexcom Share's copy too, and checks the patient at once
+    /// (<c>HubEngine.ReadingDeletedAsync</c>). A device without Nightscout access cannot hide a real reading:
+    /// while Nightscout still has one at that time, nothing is dropped.
+    /// </summary>
+    private static void MapReadings(RouteGroupBuilder v1, TimeProvider time)
+    {
+        var deletions = new SlidingWindowLimiter<Guid>(30, TimeSpan.FromMinutes(1), time);
+
+        v1.MapPost("/readings/deleted", async (ReadingDeletedRequest req, HttpContext ctx, HubStore store,
+            HubEngine engine, CancellationToken ct) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!deletions.TryTake(device.Id)) return TooManyRequests(ctx, "too many requests");
+            var now = time.GetUtcNow().ToUnixTimeSeconds();
+            if (req.At is not { } at || !double.IsFinite(at) || at > now + DeletedReadingSkew.TotalSeconds
+                || at < now - DeletedReadingMaxAge.TotalSeconds)
+                return Results.Problem("at: the reading's time in Unix seconds, within the last two days",
+                    statusCode: 400);
+            return await engine.ReadingDeletedAsync(device, at, ct) switch
+            {
+                HubEngine.ReadingDeleteOutcome.Dropped => Results.NoContent(),
+                HubEngine.ReadingDeleteOutcome.StillInNightscout =>
+                    Results.Problem("Nightscout still has a reading at that time", statusCode: 409),
+                HubEngine.ReadingDeleteOutcome.NoNightscout =>
+                    Results.Problem("the patient has no Nightscout to delete readings from", statusCode: 409),
+                HubEngine.ReadingDeleteOutcome.ReadingNotFollowed =>
+                    Results.Problem("LF Hub is not following the patient's data now", statusCode: 409),
+                _ => Results.Problem("Nightscout could not be read to check the reading is gone", statusCode: 502),
+            };
+        });
     }
 
     /// <summary>

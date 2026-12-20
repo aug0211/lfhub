@@ -81,6 +81,9 @@ internal sealed class EngineHarness
             _readings.Add((Now.AddMinutes(-5 * (sgvs.Length - 1 - i)), sgvs[i]));
     }
 
+    /// Fork: the reading taken at `at` is gone from Nightscout, as when the app deleted it.
+    public void RemoveReading(DateTime at) => _readings.RemoveAll(r => r.At == at);
+
     /// Advances five minutes and adds a reading then.
     public void NextReading(int sgv)
     {

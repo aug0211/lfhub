@@ -387,6 +387,7 @@ public sealed partial class PatientState : IDisposable
     /// BGData.swift ProcessDexBGData: keeps the readings and schedules the next poll by the newest one's age.
     private void ProcessBg(List<Reading> data, int days, int bgUpdateDelay)
     {
+        data = WithoutDeleted(data); // Fork: a reading deleted from Nightscout stays gone, from every source
         if (data.Count == 0) return;
         var now = UtcNow();
         var bg = new Bg(data, now);
