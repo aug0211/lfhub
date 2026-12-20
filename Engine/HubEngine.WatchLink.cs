@@ -98,6 +98,35 @@ public sealed partial class HubEngine
     /// Watches whose push token APNs called gone, with that token; skipped until the watch registers another.
     private readonly ConcurrentDictionary<Guid, string> _watchTokenGone = new();
 
+    /// <summary>
+    /// Fork: how long a watch's left-over registration must have gone unused before it is removed, so
+    /// one the watch still signs in with is never cut off.
+    /// </summary>
+    internal static readonly TimeSpan StaleWatchIdle = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// Fork: the registrations the watch <paramref name="phone"/> links left behind, as when it joined the
+    /// hub again: watch app devices of the patient with its name, older than it, that no phone links and
+    /// that have gone unused for <see cref="StaleWatchIdle"/>. Their keys go with them. Never the last of
+    /// the patient's admin devices.
+    /// </summary>
+    internal static List<Guid> StaleWatchesOf(Device phone, IReadOnlyList<Device> devices, DateTime now)
+    {
+        if (NamedWatch(phone) is not { } linkedId || devices.FirstOrDefault(d => d.Id == linkedId) is not { } linked)
+            return [];
+        var named = devices.Select(NamedWatch).OfType<Guid>().ToHashSet();
+        var name = linked.Name.Trim();
+        var stale = devices.Where(d => d.Id != linked.Id && d.PatientId == phone.PatientId && IsWatchApp(d)
+                && !named.Contains(d.Id)
+                && string.Equals(d.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)
+                && d.CreatedAt < linked.CreatedAt
+                && now - (d.LastSeenAt ?? d.CreatedAt) >= StaleWatchIdle)
+            .Select(d => d.Id).ToHashSet();
+        if (!devices.Any(d => d.IsAdmin && !stale.Contains(d.Id)))
+            stale.RemoveWhere(id => devices.First(d => d.Id == id).IsAdmin);
+        return [.. stale];
+    }
+
     /// The watch the phone names in its client settings, by device id.
     private static Guid? NamedWatch(Device phone) =>
         phone.ClientSettings[WatchDeviceKey] is JsonValue value && value.TryGetValue<string>(out var text)

@@ -402,6 +402,7 @@ public static partial class HubApi
             await store.SetClientSettingsAsync(device.Id, settings);
             log.LogInformation("Client settings uploaded by {Device}: {Keys}", device.Id,
                 string.Join(", ", settings.Select(kv => kv.Key).Order()));
+            await DropStaleWatchesAsync(store, engine, device, time.GetUtcNow().UtcDateTime, log); // Fork
             engine.Kick(device.PatientId);
             return Results.NoContent();
         });

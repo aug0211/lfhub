@@ -112,6 +112,26 @@ public sealed record PagerPeopleResponse(IEnumerable<PagerPersonEntry> People);
 public static partial class HubApi
 {
     /// <summary>
+    /// Fork: after a phone's client settings upload, the registrations the watch it links left behind
+    /// (HubEngine.StaleWatchesOf) are removed, as an admin would remove them from Other Devices.
+    /// </summary>
+    private static async Task DropStaleWatchesAsync(HubStore store, HubEngine engine, Device device, DateTime now,
+        ILogger log)
+    {
+        var devices = await store.DevicesForPatientAsync(device.PatientId);
+        if (devices.FirstOrDefault(d => d.Id == device.Id) is not { } phone) return;
+        var removed = 0;
+        foreach (var id in HubEngine.StaleWatchesOf(phone, devices, now))
+        {
+            if (!await store.DeletePatientDeviceAsync(device.PatientId, id)) continue;
+            log.LogInformation("Device {Device} removed: a left-over registration of the watch {Phone} links", id,
+                device.Id);
+            removed++;
+        }
+        if (removed > 0) engine.Reload();
+    }
+
+    /// <summary>
     /// Fork: the rest of POST /v1/device/alarm/{id}/handled, for a phone and its watch
     /// (<see cref="HubEngine.LinkedAlarmHandledAsync"/>). The watch adds <c>action=snooze</c> for its
     /// Snooze button, <c>units</c> for one of a length of its own, in the alarm's snooze unit, and
