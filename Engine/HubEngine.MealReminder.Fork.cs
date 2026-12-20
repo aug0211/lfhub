@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using LFHub.Db;
 
@@ -53,10 +55,13 @@ public sealed partial class HubEngine
         return new JsonObject { ["id"] = id, ["dueAt"] = dueAt, ["carbs"] = carbs, ["bolus"] = bolus };
     }
 
+    /// A JSON number, whatever type it was built from: parsed JSON, or a long or int set in code.
     private static bool TryNumber(JsonNode? node, out double number)
     {
         number = 0;
-        return node is JsonValue value && value.TryGetValue<double>(out number) && double.IsFinite(number);
+        return node is JsonValue value && value.GetValueKind() == JsonValueKind.Number &&
+            double.TryParse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number) &&
+            double.IsFinite(number);
     }
 
     private static DateTime MealDue(JsonObject meal) =>
