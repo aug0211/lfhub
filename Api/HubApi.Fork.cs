@@ -64,12 +64,10 @@ public sealed record PagerReceiptEntry(Guid Person, string Name, long? Delivered
 /// <summary>Fork: GET /v1/pager/changes: the patient's last change to Pager.</summary>
 public sealed record PagerChangeResponse(long Change);
 
-/// <summary>Fork: POST /v1/device/unlocked: whether the phone is unlocked, in use.</summary>
-public sealed record PhoneUnlockedRequest(bool Unlocked);
-
 /// <summary>
 /// Fork: POST /v1/pager/read: pages and replies to the device's person that they read, and how they read
-/// them (HubEngine.ReadVia), for the log; no "via" from older apps.
+/// them (HubEngine.ReadVia), for the log; no "via" from older apps. POST /v1/pager/cleared takes the
+/// same body, without "via": the pages' alerts the person cleared there unopened.
 /// </summary>
 public sealed record PagerReadRequest(IReadOnlyList<Guid>? Ids, string? Via = null);
 
@@ -451,34 +449,12 @@ public static partial class HubApi
         // A page's delivery receipt: the device that showed it posts back the token its push carried.
         // The token is the credential, since a notification service extension cannot read the device
         // key; it is never logged.
-        // Fork: ?locked=1 from a watch that got it locked, off the wrist: the phone gets it at once.
-        v1.MapPost("/pager/receipt/{token}", async (string token, bool? locked, HttpContext ctx, HubEngine engine) =>
+        v1.MapPost("/pager/receipt/{token}", async (string token, HttpContext ctx, HubEngine engine) =>
         {
             if (!clipFetches.TryTake(ClientAddress.Of(ctx)) || !allClipFetches.TryTake("clip"))
                 return TooManyRequests(ctx, "too many receipts");
-            if (!AlarmReceipts.IsWellFormed(token) || !await engine.PageDeliveredAsync(token, locked == true))
+            if (!AlarmReceipts.IsWellFormed(token) || !await engine.PageDeliveredAsync(token))
                 return Results.Problem("unknown or expired receipt", statusCode: 404);
-            return Results.NoContent();
-        });
-
-        // Fork: a watch that got an alarm push while locked, off the wrist, says so with the push's receipt
-        // token, which stays unused: the phone gets the alarm at once.
-        v1.MapPost("/receipt/{token}/locked", (string token, HttpContext ctx, HubEngine engine) =>
-        {
-            if (!clipFetches.TryTake(ClientAddress.Of(ctx)) || !allClipFetches.TryTake("clip"))
-                return TooManyRequests(ctx, "too many receipts");
-            return AlarmReceipts.IsWellFormed(token) && engine.AlarmOnLockedWatch(token)
-                ? Results.NoContent()
-                : Results.Problem("unknown or expired receipt", statusCode: 404);
-        });
-
-        // Fork: the phone is unlocked or locked, as its app says: an unlocked phone is in use, and its
-        // person's pages go to it rather than their watch.
-        v1.MapPost("/device/unlocked", async (PhoneUnlockedRequest req, HttpContext ctx, HubStore store, HubEngine engine) =>
-        {
-            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
-            if (!reads.TryTake(device.Id)) return TooManyRequests(ctx, "too many requests");
-            engine.NotePhoneUnlocked(device.Id, req.Unlocked);
             return Results.NoContent();
         });
 
@@ -491,6 +467,18 @@ public static partial class HubApi
             if (req.Ids is not { Count: > 0 and <= MaxReadIds } ids)
                 return Results.Problem($"ids: one to {MaxReadIds} pages", statusCode: 400);
             await engine.PagerReadAsync(device, ids.Distinct().ToList(), req.Via);
+            return Results.NoContent();
+        });
+
+        // Fork: pages' alerts the person cleared from the device's Notification Center unopened: not
+        // read, but their updates and cancels leave the device be, so none adds an alert there.
+        v1.MapPost("/pager/cleared", async (PagerReadRequest req, HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            if (!reads.TryTake(device.Id)) return TooManyRequests(ctx, "too many requests");
+            if (req.Ids is not { Count: > 0 and <= MaxReadIds } ids)
+                return Results.Problem($"ids: one to {MaxReadIds} pages", statusCode: 400);
+            engine.PagerCleared(device, ids.Distinct().ToList());
             return Results.NoContent();
         });
 

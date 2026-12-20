@@ -42,14 +42,14 @@ public class PagerVoiceTests
     }
 
     [Fact]
-    public async Task VoicePage_ReachesThePersonsWatch_NamingTheClip()
+    public async Task VoicePage_ReachesThePersonsPhone_NamingTheClip()
     {
         var (h, sender, person) = Family();
         var outcome = await h.Engine.PageAsync(sender.ToDevice(), person.Id, new HubEngine.VoiceClip(Clip, 7400), Ct);
         Assert.Equal((true, 1, 1), (outcome.Known, outcome.Reached, outcome.People));
 
         var (token, page, _) = Assert.Single(h.Apns.Pages);
-        Assert.Equal(WatchToken, token);
+        Assert.NotEqual(WatchToken, token);
         Assert.False(page.ToAll);
         var voice = VoiceOf(h);
         Assert.Equal(7400, voice.Ms);

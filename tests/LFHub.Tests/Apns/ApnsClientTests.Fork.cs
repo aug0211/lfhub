@@ -53,6 +53,17 @@ public sealed partial class ApnsClientTests
         return $$"""{"id":"0A0B0C0D-0E0F-1011-1213-141516171819","from":"1A1B1C1D-1E1F-2021-2223-242526272829","fromName":"Dad","all":{{all}},"at":{{at}}}""";
     }
 
+    /// Fork: a Mac's copy of a page shows as a banner and makes no sound, though the Mac allows critical alerts.
+    [Fact]
+    public async Task QuietPage_HasNoSound_AndIsActive()
+    {
+        var payload = await PagePayloadAsync(Page(false) with { Text = "take 1 tab", Quiet = true });
+        var aps = payload["aps"]!.AsObject();
+        Assert.False(aps.ContainsKey("sound"));
+        Assert.Equal("active", aps["interruption-level"]!.GetValue<string>());
+        Assert.Equal("Dad: take 1 tab", aps["alert"]!["title"]!.GetValue<string>());
+    }
+
     /// Fork: a page without a voice clip is as it was before pages could carry one.
     [Theory]
     [InlineData(false, null)]

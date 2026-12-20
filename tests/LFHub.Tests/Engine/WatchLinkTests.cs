@@ -117,7 +117,7 @@ public class WatchLinkTests
     }
 
     [Fact]
-    public async Task ConfirmedRepeatingAlarm_RingingUnanswered_GoesToTheWatchAfterThirtySeconds()
+    public async Task ConfirmedRepeatingAlarm_RingingUnanswered_GoesToTheWatchWithItsRepeatAMinuteOn()
     {
         var (h, _, _) = await FiredAsync(Low());
         var firedAt = h.Now;
@@ -125,20 +125,19 @@ public class WatchLinkTests
         await HoldRunsOutAsync(h);
         Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
 
-        h.Advance(firedAt + HubEngine.WatchEscalateAfter - h.Now - TimeSpan.FromSeconds(1));
+        // The repeat a minute on goes to the phone, and to the watch directly too.
+        h.Advance(firedAt + HubEngine.WatchEscalateAfter - h.Now);
         await CheckAsync(h);
-        Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
-        h.Advance(TimeSpan.FromSeconds(1));
-        await CheckAsync(h);
-        Assert.Equal([PhoneToken, WatchToken], h.Apns.AlarmTokens);
+        Assert.Equal([PhoneToken, PhoneToken, WatchToken], h.Apns.AlarmTokens);
+        Assert.Contains(h.Logs.Logger.Lines, l => l.Contains("it rings unanswered on the phone", StringComparison.Ordinal));
 
         // Its repeats go to both at once.
         await h.TicksAsync(TimeSpan.FromMinutes(1));
-        Assert.Equal([PhoneToken, WatchToken, PhoneToken, WatchToken], h.Apns.AlarmTokens);
+        Assert.Equal([PhoneToken, PhoneToken, WatchToken, PhoneToken, WatchToken], h.Apns.AlarmTokens);
     }
 
     [Fact]
-    public async Task ConfirmedRepeatingAlarm_AnsweredWithinThirtySeconds_StaysOnThePhone()
+    public async Task ConfirmedRepeatingAlarm_AnsweredWithinAMinute_StaysOnThePhone()
     {
         var low = Low();
         var (h, phone, _) = await FiredAsync(low);

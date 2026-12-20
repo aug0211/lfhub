@@ -161,6 +161,12 @@ public sealed partial class ApnsClient
                 ["mutable-content"] = 1,
             };
         }
+        if (page.Quiet && page.Kind is not (PageKind.Update or PageKind.Cancel))
+        {
+            // Fork: a Mac's copy: shown, never heard.
+            aps.Remove("sound");
+            aps["interruption-level"] = "active";
+        }
         var payload = new JsonObject { ["aps"] = aps, ["lfPage"] = lfPage };
         var lifetime = page.Kind is PageKind.Update or PageKind.Cancel ? PagePush.UpdateLifetime : PagePushLifetime;
         var headers = new Dictionary<string, string>

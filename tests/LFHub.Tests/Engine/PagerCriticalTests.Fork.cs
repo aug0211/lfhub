@@ -6,9 +6,9 @@ using LFHub.Engine;
 namespace LFHub.Tests.Engine;
 
 /// <summary>
-/// Fork: a page goes as a critical alert to a device that allows those: an iPhone or a Mac that says
-/// so in lfCriticalAllowed, as for its alarms, or a watch that says so in its hub settings, and so
-/// does a ❓ nudge. A page's updates never do.
+/// Fork: a page goes as a critical alert to a device that allows those: an iPhone that says so in
+/// lfCriticalAllowed, as for its alarms, or a watch that says so in its hub settings, and so does a ❓
+/// nudge. A page's updates never do, nor does a Mac's copy, which is quiet.
 /// </summary>
 public class PagerCriticalTests
 {
@@ -63,10 +63,15 @@ public class PagerCriticalTests
         });
         var person = h.AddDevice(r => r.ClientSettings = new JsonObject { ["lfWatchDevice"] = watch.Id.ToString() });
 
+        // The phone first; the watch once the phone has not said it got the page.
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
-        var (token, _, critical) = Only(h);
-        Assert.Equal("watch-token", token);
-        Assert.True(critical);
+        h.Advance(HubEngine.PhoneReceiptWait);
+        await h.Engine.WatchWaitsAsync();
+        lock (h.Apns.Pages)
+        {
+            var (_, _, critical) = Assert.Single(h.Apns.Pages, p => p.Token == "watch-token");
+            Assert.True(critical);
+        }
     }
 
     [Fact]

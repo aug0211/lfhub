@@ -116,6 +116,9 @@ public sealed record PagePush(Guid PageId, Guid FromId, string FromName, bool To
     /// <see cref="PageKind.Reaction"/>: a ❓ nudge, as loud as a page.
     public bool Loud { get; init; }
 
+    /// Fork: a Mac's copy (<c>HubEngine.ForMac</c>): a banner with no sound, never critical nor time sensitive.
+    public bool Quiet { get; init; }
+
     /// A reply or a tapback: who gets it, as the page it is about has them while that page is open.
     public OpenPageRole OnOpenPage { get; init; }
 
