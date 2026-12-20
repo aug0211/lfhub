@@ -747,12 +747,25 @@ public sealed partial class HubEngine
     /// The page or reply whose push carried <paramref name="token"/> reached its person: one of their
     /// devices posted it back. False for a token the hub does not know. The token is never logged.
     /// </summary>
-    public async Task<bool> PageDeliveredAsync(string token)
+    public Task<bool> PageDeliveredAsync(string token) => PageDeliveredAsync(token, false);
+
+    /// <summary>
+    /// As the overload without <paramref name="locked"/>. Fork: a watch that got the page while locked,
+    /// off the wrist, says so with <paramref name="locked"/>: no one saw it, and the phone gets it at once.
+    /// </summary>
+    public async Task<bool> PageDeliveredAsync(string token, bool locked)
     {
         var hash = AlarmReceipts.Hash(token);
         // Fork: a watch's own token, which stands in for its person's.
         if (_watchCopies.TryGetValue(hash, out var copy))
         {
+            if (locked)
+            {
+                if (copy.Locked.TrySetResult())
+                    _log.LogInformation("Page {Page} reached the watch {Watch} locked, in {Ms} ms: the phone gets it",
+                        copy.PageId, copy.WatchId, (int)(UtcNow - copy.SentAt).TotalMilliseconds);
+                return true;
+            }
             if (copy.Arrived.TrySetResult())
             {
                 _watchesAway.TryRemove(copy.WatchId, out _);
@@ -1068,10 +1081,35 @@ public sealed partial class HubEngine
     private bool AppOpen(Guid deviceId) =>
         _appsOpen.TryGetValue(deviceId, out var at) && UtcNow - at < AppOpenFor;
 
+    /// <summary>Fork: phones that said they are unlocked, with when; one that says it locked leaves.</summary>
+    private readonly ConcurrentDictionary<Guid, DateTime> _phonesUnlocked = new();
+
+    /// <summary>
+    /// Fork: how long a phone's word that it is unlocked holds. It says so again while it stays unlocked,
+    /// so one that stopped saying anything, as when its app was ended, soon counts as locked again.
+    /// </summary>
+    internal static readonly TimeSpan UnlockedFor = TimeSpan.FromMinutes(10);
+
+    /// <summary>Fork: the phone is unlocked, as its app says, or locked.</summary>
+    public void NotePhoneUnlocked(Guid deviceId, bool unlocked)
+    {
+        if (unlocked) _phonesUnlocked[deviceId] = UtcNow;
+        else _phonesUnlocked.TryRemove(deviceId, out _);
+    }
+
+    /// <summary>
+    /// Fork: the person is on their phone: it is unlocked, or LoopFollow is open on it. Their pages go
+    /// to the phone, not the watch.
+    /// </summary>
+    private bool PhoneInUse(Guid deviceId) =>
+        AppOpen(deviceId) || _phonesUnlocked.TryGetValue(deviceId, out var at) && UtcNow - at < UnlockedFor;
+
     /// <summary>
     /// A person's page goes to their watch, or their phone without one. With LoopFollow open on the
-    /// phone it goes to the phone, as iOS sends a notification to an iPhone in use rather than its
-    /// watch: the person is looking at the phone, and a page into the chat open there comes in quietly.
+    /// phone, or the phone unlocked (<see cref="PhoneInUse"/>), it goes to the phone, as iOS sends a
+    /// notification to an iPhone in use rather than its watch: the person is looking at the phone, and
+    /// a page into the chat open there comes in quietly. Fork: a watch off the wrist is locked, and says
+    /// so when it gets the page; the phone then gets it at once.
     /// <para>
     /// Fork: a page, reply or Done reaches the watch with a receipt token of the watch's own, which
     /// the watch posts back once it shows it. Without that within <see cref="WatchReceiptWait"/>, the
@@ -1082,7 +1120,7 @@ public sealed partial class HubEngine
     {
         try
         {
-            if (!AppOpen(phone.Id) && await LinkedWatchAsync(phone) is { Apns: { } watchApns } watch)
+            if (!PhoneInUse(phone.Id) && await LinkedWatchAsync(phone) is { Apns: { } watchApns } watch)
             {
                 var (token, copy) = WatchCopyOf(watch, page);
                 var toWatch = await _apns.SendPageAsync(watchApns, token is null ? page : page with { Receipt = token },
@@ -1166,8 +1204,9 @@ public sealed partial class HubEngine
     /// <param name="Hash">The SHA-256 of the watch's token; the token itself is not kept.</param>
     /// <param name="PersonTokenHash">The hash of the receipt token of the person the page went to, which the watch's stands in for; null for a push without one.</param>
     /// <param name="Arrived">Set when the watch posts its token.</param>
+    /// <param name="Locked">Fork: set when the watch posts its token saying it is locked, off the wrist.</param>
     private sealed record WatchCopy(Guid WatchId, Guid PageId, string Hash, string? PersonTokenHash, DateTime SentAt,
-        TaskCompletionSource Arrived);
+        TaskCompletionSource Arrived, TaskCompletionSource Locked);
 
     /// Fork: pages' pushes to watches, by the hash of each one's token, for a day.
     private readonly ConcurrentDictionary<string, WatchCopy> _watchCopies = new();
@@ -1182,18 +1221,19 @@ public sealed partial class HubEngine
     private readonly ConcurrentDictionary<Guid, Task> _watchWaits = new();
 
     /// <summary>
-    /// Fork: a token of the watch's own for a page, reply or Done, the pushes a watch posts receipts
-    /// for, and what it stands for; none for the rest, a tapback and a page's update.
+    /// Fork: a token of the watch's own for a page, reply, Done or ❓ nudge, the pushes a watch posts
+    /// receipts for, and what it stands for; none for the rest, a quiet tapback and a page's update.
     /// </summary>
     private (string? Token, WatchCopy? Copy) WatchCopyOf(Device watch, PagePush page)
     {
-        if (page.Kind is not (PageKind.Page or PageKind.Reply or PageKind.Done)) return (null, null);
+        if (page.Kind is not (PageKind.Page or PageKind.Reply or PageKind.Done) && !page.Loud) return (null, null);
         var now = UtcNow;
         foreach (var old in _watchCopies.Where(c => c.Value.SentAt < now - MessageLifetime).ToList())
             _watchCopies.TryRemove(old);
         var token = AlarmReceipts.NewToken();
         var copy = new WatchCopy(watch.Id, page.PageId, AlarmReceipts.Hash(token),
             page.Receipt is { } receipt ? AlarmReceipts.Hash(receipt) : null, now,
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
         _watchCopies[copy.Hash] = copy;
         return (token, copy);
@@ -1226,9 +1266,10 @@ public sealed partial class HubEngine
     {
         // The receipt counts when it is in by the end of the wait, even at its very end.
         var arrived = copy.Arrived.Task;
-        await Task.WhenAny(arrived, Task.Delay(WatchReceiptWait, _time));
+        await Task.WhenAny(arrived, copy.Locked.Task, Task.Delay(WatchReceiptWait, _time));
         if (arrived.IsCompleted) return;
-        _watchesAway[copy.WatchId] = UtcNow;
+        // Fork: a locked watch is not away; its next page goes to it first again.
+        if (!copy.Locked.Task.IsCompleted) _watchesAway[copy.WatchId] = UtcNow;
         try
         {
             if (!await StillWantedAsync(phone, page))
@@ -1237,8 +1278,12 @@ public sealed partial class HubEngine
                     page.PageId, copy.WatchId, phone.Id, (int)WatchReceiptWait.TotalSeconds);
                 return;
             }
-            _log.LogWarning("Page {Page} did not reach the watch {Watch} of {Device} in {Seconds} s; the phone gets it",
-                page.PageId, copy.WatchId, phone.Id, (int)WatchReceiptWait.TotalSeconds);
+            if (copy.Locked.Task.IsCompleted)
+                _log.LogInformation("Page {Page} went to the watch {Watch} of {Device} while it was locked; the phone gets it",
+                    page.PageId, copy.WatchId, phone.Id);
+            else
+                _log.LogWarning("Page {Page} did not reach the watch {Watch} of {Device} in {Seconds} s; the phone gets it",
+                    page.PageId, copy.WatchId, phone.Id, (int)WatchReceiptWait.TotalSeconds);
             await PagePhoneAsync(phone, page, CancellationToken.None);
         }
         catch (Exception ex)

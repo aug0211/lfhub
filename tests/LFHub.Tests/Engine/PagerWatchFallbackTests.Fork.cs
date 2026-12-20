@@ -7,7 +7,8 @@ using LFHub.Tests.Fakes;
 namespace LFHub.Tests.Engine;
 
 /// <summary>
-/// Fork: a page to a person with a watch goes to the watch with a receipt token of the watch's own.
+/// Fork: a page to a person with a watch goes to the watch, unless their phone is in use, with a receipt
+/// token of the watch's own; a watch off the wrist, locked, says so, and the phone gets it at once.
 /// When the watch does not post it within <see cref="HubEngine.WatchReceiptWait"/>, the phone gets the
 /// page too, unless it is done, canceled or read by then; and while the watch is away, the person's
 /// next pages go to both at once.
@@ -191,18 +192,86 @@ public class PagerWatchFallbackTests
     }
 
     [Fact]
-    public async Task ATapback_HasNoWait()
+    public async Task ANudge_GoesToTheWatch_ThenThePhoneWhenTheWatchSaysNothing()
     {
         var (h, sender, _, person) = Family();
         var senderPhone = sender.ToDevice();
-        await h.Engine.PageAsync(person.ToDevice(), sender.Id, null, "on my way", Ct);
-        var id = Assert.Single(Sent(h)).Page.PageId;
+        await h.Engine.PageAsync(senderPhone, person.Id, null, "take 1 tab", Ct);
+        var page = Assert.Single(Sent(h)).Page;
+        Assert.True(await h.Engine.PageDeliveredAsync(page.Receipt!));
 
-        Assert.Equal(HubEngine.ReactOutcome.Reacted, await h.Engine.ReactAsync(senderPhone, id, "❓", Ct));
+        Assert.Equal(HubEngine.ReactOutcome.Reacted, await h.Engine.ReactAsync(senderPhone, page.PageId, "❓", Ct));
+        var nudge = Assert.Single(Sent(h), s => s.Page.Kind == PageKind.Reaction);
+        Assert.Equal(WatchToken, nudge.Token);
+        Assert.NotNull(nudge.Page.Receipt);
+
+        await WaitOutAsync(h);
+        Assert.Equal([WatchToken, PhoneToken],
+            Sent(h).Where(s => s.Page.Kind == PageKind.Reaction).Select(s => s.Token));
+    }
+
+    [Fact]
+    public async Task AQuietTapback_HasNoWait()
+    {
+        var (h, sender, _, person) = Family();
+        var senderPhone = sender.ToDevice();
+        await h.Engine.PageAsync(senderPhone, person.Id, null, "take 1 tab", Ct);
+        var page = Assert.Single(Sent(h)).Page;
+        Assert.True(await h.Engine.PageDeliveredAsync(page.Receipt!));
+
+        Assert.Equal(HubEngine.ReactOutcome.Reacted, await h.Engine.ReactAsync(senderPhone, page.PageId, "👍", Ct));
         var tapback = Assert.Single(Sent(h), s => s.Page.Kind == PageKind.Reaction);
         Assert.Equal(WatchToken, tapback.Token);
         Assert.Null(tapback.Page.Receipt);
         await WaitOutAsync(h);
         Assert.DoesNotContain(Sent(h), s => s.Token == PhoneToken);
+    }
+
+    /// Fork: a watch off the wrist is locked, and says so: no one saw the page, and the phone gets it
+    /// at once, without the wait. The watch is not away: the next page goes to it first again.
+    [Fact]
+    public async Task WatchSaysItIsLocked_ThePhoneGetsThePageAtOnce()
+    {
+        var (h, sender, _, person) = Family();
+        await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
+        var toWatch = Assert.Single(Sent(h)).Page;
+
+        Assert.True(await h.Engine.PageDeliveredAsync(toWatch.Receipt!, locked: true));
+        await h.Engine.WatchWaitsAsync();
+        Assert.Equal([WatchToken, PhoneToken], Sent(h).Select(s => s.Token));
+        Assert.Null(Assert.Single(h.Store.PagerReceipts).Receipt.DeliveredAt);
+        Assert.Contains("locked", h.Logs.Logger.Text, StringComparison.Ordinal);
+
+        await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "two", Ct);
+        Assert.Equal(WatchToken, Assert.Single(Sent(h).Skip(2)).Token);
+    }
+
+    /// Fork: a phone that says it is unlocked is in use: its person's pages go to it, not the watch,
+    /// until it says it locked.
+    [Fact]
+    public async Task PhoneSaysItIsUnlocked_PagesGoToThePhone_UntilItLocks()
+    {
+        var (h, sender, _, person) = Family();
+        h.Engine.NotePhoneUnlocked(person.Id, true);
+        await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "one", Ct);
+        Assert.Equal(PhoneToken, Assert.Single(Sent(h)).Token);
+        await WaitOutAsync(h);
+        Assert.Single(Sent(h));
+
+        h.Engine.NotePhoneUnlocked(person.Id, false);
+        await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "two", Ct);
+        Assert.Equal(WatchToken, Assert.Single(Sent(h).Skip(1)).Token);
+    }
+
+    /// Fork: a phone's word that it is unlocked holds for HubEngine.UnlockedFor; one that says nothing
+    /// more after that counts as locked.
+    [Fact]
+    public async Task PhoneUnlockedLongAgo_CountsAsLocked()
+    {
+        var (h, sender, _, person) = Family();
+        h.Engine.NotePhoneUnlocked(person.Id, true);
+        h.Advance(HubEngine.UnlockedFor);
+        await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "one", Ct);
+        Assert.Equal(WatchToken, Assert.Single(Sent(h)).Token);
     }
 }
