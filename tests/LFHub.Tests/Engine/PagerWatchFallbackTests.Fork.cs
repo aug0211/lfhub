@@ -7,10 +7,11 @@ using LFHub.Tests.Fakes;
 namespace LFHub.Tests.Engine;
 
 /// <summary>
-/// Fork: a page to a person with a watch goes to the watch with a receipt token of the watch's own.
-/// When the watch does not post it within <see cref="HubEngine.WatchReceiptWait"/>, the phone gets the
-/// page too, unless it is done, canceled or read by then; and while the watch is away, the person's
-/// next pages go to both at once.
+/// Fork: a page to a person with a watch goes to their phone, which they carry, with a receipt token of
+/// the phone's own. When the phone does not post it within <see cref="HubEngine.PhoneReceiptWait"/>, the
+/// watch gets the page too, unless it is done, canceled or read by then; and while the phone is away,
+/// the person's next pages go to both at once. A ❓ nudge goes the same way. A watch off the wrist still
+/// takes its pushes and says so, so it is never first.
 /// </summary>
 public class PagerWatchFallbackTests
 {
@@ -44,27 +45,27 @@ public class PagerWatchFallbackTests
         lock (h.Apns.Pages) return h.Apns.Pages.Select(p => (p.Token, p.Page)).ToList();
     }
 
-    /// Lets the wait for the watch run out, and the phone's copy, if any, go.
+    /// Lets the wait for the phone run out, and the watch's copy, if any, go.
     private static async Task WaitOutAsync(EngineHarness h)
     {
-        h.Advance(HubEngine.WatchReceiptWait);
+        h.Advance(HubEngine.PhoneReceiptWait);
         await h.Engine.WatchWaitsAsync();
     }
 
     [Fact]
-    public async Task WatchSaysItGotThePage_ThePhoneStaysQuiet_AndThePersonsReceiptIsDelivered()
+    public async Task PhoneSaysItGotThePage_TheWatchStaysQuiet_AndThePersonsReceiptIsDelivered()
     {
         var (h, sender, _, person) = Family();
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
 
         var (token, page) = Assert.Single(Sent(h));
-        Assert.Equal(WatchToken, token);
+        Assert.Equal(PhoneToken, token);
         Assert.NotNull(page.Receipt);
         Assert.Null(Assert.Single(h.Store.PagerReceipts).Receipt.DeliveredAt);
 
         Assert.True(await h.Engine.PageDeliveredAsync(page.Receipt));
         Assert.NotNull(Assert.Single(h.Store.PagerReceipts).Receipt.DeliveredAt);
-        Assert.Contains("reached the watch", h.Logs.Logger.Text, StringComparison.Ordinal);
+        Assert.Contains("reached the phone", h.Logs.Logger.Text, StringComparison.Ordinal);
         Assert.DoesNotContain(page.Receipt, h.Logs.Logger.Text, StringComparison.Ordinal);
 
         await WaitOutAsync(h);
@@ -72,34 +73,34 @@ public class PagerWatchFallbackTests
     }
 
     [Fact]
-    public async Task WatchSaysNothing_ThePhoneGetsThePageAfterTheWait_WithThePersonsOwnReceipt()
+    public async Task PhoneSaysNothing_TheWatchGetsThePageAfterTheWait_WithThePersonsOwnReceipt()
     {
         var (h, sender, _, person) = Family();
         var outcome = await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
         Assert.Equal((true, 1, 1), (outcome.Known, outcome.Reached, outcome.People));
 
-        h.Advance(HubEngine.WatchReceiptWait - TimeSpan.FromSeconds(1));
+        h.Advance(HubEngine.PhoneReceiptWait - TimeSpan.FromSeconds(1));
         Assert.Single(Sent(h));
 
         h.Advance(TimeSpan.FromSeconds(1));
         await h.Engine.WatchWaitsAsync();
         var sent = Sent(h);
-        Assert.Equal([WatchToken, PhoneToken], sent.Select(s => s.Token));
-        var (toWatch, toPhone) = (sent[0].Page, sent[1].Page);
-        Assert.Equal(toWatch.PageId, toPhone.PageId);
-        Assert.Equal("take 1 tab", toPhone.Text);
-        Assert.NotNull(toPhone.Receipt);
-        Assert.NotEqual(toWatch.Receipt, toPhone.Receipt);
-        Assert.Contains("did not reach the watch", h.Logs.Logger.Text, StringComparison.Ordinal);
+        Assert.Equal([PhoneToken, WatchToken], sent.Select(s => s.Token));
+        var (toPhone, toWatch) = (sent[0].Page, sent[1].Page);
+        Assert.Equal(toPhone.PageId, toWatch.PageId);
+        Assert.Equal("take 1 tab", toWatch.Text);
+        Assert.NotNull(toWatch.Receipt);
+        Assert.NotEqual(toPhone.Receipt, toWatch.Receipt);
+        Assert.Contains("did not reach the phone", h.Logs.Logger.Text, StringComparison.Ordinal);
 
-        // The phone's receipt is the person's own; the watch's, coming late, still counts.
-        Assert.True(await h.Engine.PageDeliveredAsync(toPhone.Receipt));
+        // The watch's receipt is the person's own; the phone's, coming late, still counts.
+        Assert.True(await h.Engine.PageDeliveredAsync(toWatch.Receipt));
         Assert.NotNull(Assert.Single(h.Store.PagerReceipts).Receipt.DeliveredAt);
-        Assert.True(await h.Engine.PageDeliveredAsync(toWatch.Receipt!));
+        Assert.True(await h.Engine.PageDeliveredAsync(toPhone.Receipt!));
     }
 
     [Fact]
-    public async Task WhileTheWatchIsAway_PagesGoToBothAtOnce_UntilTheWatchPostsAReceipt()
+    public async Task WhileThePhoneIsAway_PagesGoToBothAtOnce_UntilThePhonePostsAReceipt()
     {
         var (h, sender, _, person) = Family();
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "one", Ct);
@@ -108,33 +109,33 @@ public class PagerWatchFallbackTests
 
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "two", Ct);
         var sent = Sent(h);
-        Assert.Equal([WatchToken, PhoneToken], sent.Skip(2).Select(s => s.Token));
+        Assert.Equal([PhoneToken, WatchToken], sent.Skip(2).Select(s => s.Token));
         Assert.Contains("missed the last one", h.Logs.Logger.Text, StringComparison.Ordinal);
 
-        // The watch is back: it posts its receipt for the second page.
+        // The phone is back: it posts its receipt for the second page.
         Assert.True(await h.Engine.PageDeliveredAsync(sent[2].Page.Receipt!));
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "three", Ct);
-        Assert.Equal(WatchToken, Assert.Single(Sent(h).Skip(4)).Token);
+        Assert.Equal(PhoneToken, Assert.Single(Sent(h).Skip(4)).Token);
     }
 
     [Fact]
-    public async Task PageCanceledDuringTheWait_ThePhoneDoesNotGetIt()
+    public async Task PageCanceledDuringTheWait_TheWatchDoesNotGetIt()
     {
         var (h, sender, _, person) = Family();
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
         var id = Assert.Single(Sent(h)).Page.PageId;
         Assert.Equal(HubEngine.CancelOutcome.Canceled, (await h.Engine.PageCancelAsync(sender.ToDevice(), id, Ct)).Outcome);
-        // The cancel goes where the page went: the watch.
+        // The cancel goes where the page went: the phone.
         var cancel = Assert.Single(Sent(h).Skip(1));
-        Assert.Equal((WatchToken, PageKind.Cancel), (cancel.Token, cancel.Page.Kind));
+        Assert.Equal((PhoneToken, PageKind.Cancel), (cancel.Token, cancel.Page.Kind));
 
         await WaitOutAsync(h);
         Assert.Equal(2, Sent(h).Count);
-        Assert.Contains("the phone does not get it", h.Logs.Logger.Text, StringComparison.Ordinal);
+        Assert.Contains("its watch does not get it", h.Logs.Logger.Text, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task PageReadElsewhereDuringTheWait_ThePhoneDoesNotGetIt()
+    public async Task PageReadElsewhereDuringTheWait_TheWatchDoesNotGetIt()
     {
         var (h, sender, _, person) = Family();
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
@@ -146,7 +147,7 @@ public class PagerWatchFallbackTests
     }
 
     [Fact]
-    public async Task AfterThePhoneGotIt_ThePagesCancelReachesTheWatchAndThePhone()
+    public async Task AfterTheWatchGotIt_ThePagesCancelReachesTheWatchAndThePhone()
     {
         var (h, sender, _, person) = Family();
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
@@ -160,7 +161,7 @@ public class PagerWatchFallbackTests
     }
 
     [Fact]
-    public async Task DoneOnTheWatch_AfterThePhoneGotIt_ReplacesThePhonesAlert()
+    public async Task DoneOnTheWatch_AfterTheWatchGotIt_ReplacesThePhonesAlert()
     {
         var (h, sender, watch, person) = Family();
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
@@ -177,32 +178,52 @@ public class PagerWatchFallbackTests
     }
 
     [Fact]
-    public async Task UpdateWithoutAPhoneCopy_GoesToTheWatchOnly()
+    public async Task UpdateWithoutAWatchCopy_GoesToThePhoneOnly()
     {
-        var (h, sender, _, person) = Family();
+        var (h, sender, watch, person) = Family();
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
         var page = Assert.Single(Sent(h)).Page;
         Assert.True(await h.Engine.PageDeliveredAsync(page.Receipt!));
 
-        Assert.Equal(HubEngine.DoneOutcome.Done, (await h.Engine.PageDoneAsync(person.ToDevice(), page.PageId, Ct)).Outcome);
+        Assert.Equal(HubEngine.DoneOutcome.Done, (await h.Engine.PageDoneAsync(watch.ToDevice(), page.PageId, Ct)).Outcome);
         var update = Assert.Single(Sent(h), s => s.Page.Kind == PageKind.Update);
-        Assert.Equal(WatchToken, update.Token);
-        Assert.DoesNotContain(Sent(h), s => s.Token == PhoneToken);
+        Assert.Equal(PhoneToken, update.Token);
+        Assert.DoesNotContain(Sent(h), s => s.Token == WatchToken);
     }
 
     [Fact]
-    public async Task ATapback_HasNoWait()
+    public async Task ANudge_GoesToThePhone_AndToTheWatchWhenThePhoneSaysNothing()
     {
         var (h, sender, _, person) = Family();
         var senderPhone = sender.ToDevice();
-        await h.Engine.PageAsync(person.ToDevice(), sender.Id, null, "on my way", Ct);
-        var id = Assert.Single(Sent(h)).Page.PageId;
+        await h.Engine.PageAsync(senderPhone, person.Id, null, "take 1 tab", Ct);
+        var page = Assert.Single(Sent(h)).Page;
+        Assert.True(await h.Engine.PageDeliveredAsync(page.Receipt!));
 
-        Assert.Equal(HubEngine.ReactOutcome.Reacted, await h.Engine.ReactAsync(senderPhone, id, "❓", Ct));
+        Assert.Equal(HubEngine.ReactOutcome.Reacted, await h.Engine.ReactAsync(senderPhone, page.PageId, "❓", Ct));
+        var nudge = Assert.Single(Sent(h), s => s.Page.Kind == PageKind.Reaction);
+        Assert.Equal(PhoneToken, nudge.Token);
+        Assert.NotNull(nudge.Page.Receipt);
+
+        await WaitOutAsync(h);
+        Assert.Equal([PhoneToken, WatchToken],
+            Sent(h).Where(s => s.Page.Kind == PageKind.Reaction).Select(s => s.Token));
+    }
+
+    [Fact]
+    public async Task AQuietTapback_GoesToThePhone_WithNoWait()
+    {
+        var (h, sender, _, person) = Family();
+        var senderPhone = sender.ToDevice();
+        await h.Engine.PageAsync(senderPhone, person.Id, null, "take 1 tab", Ct);
+        var page = Assert.Single(Sent(h)).Page;
+        Assert.True(await h.Engine.PageDeliveredAsync(page.Receipt!));
+
+        Assert.Equal(HubEngine.ReactOutcome.Reacted, await h.Engine.ReactAsync(senderPhone, page.PageId, "👍", Ct));
         var tapback = Assert.Single(Sent(h), s => s.Page.Kind == PageKind.Reaction);
-        Assert.Equal(WatchToken, tapback.Token);
+        Assert.Equal(PhoneToken, tapback.Token);
         Assert.Null(tapback.Page.Receipt);
         await WaitOutAsync(h);
-        Assert.DoesNotContain(Sent(h), s => s.Token == PhoneToken);
+        Assert.DoesNotContain(Sent(h), s => s.Token == WatchToken);
     }
 }
