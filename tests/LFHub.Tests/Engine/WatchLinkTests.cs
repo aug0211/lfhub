@@ -83,7 +83,8 @@ public class WatchLinkTests
         await CheckAsync(h);
         Assert.Equal([PhoneToken], h.Apns.AlarmTokens);
 
-        await HoldRunsOutAsync(h);
+        h.Advance(TimeSpan.FromSeconds(1));
+        await CheckAsync(h);
         Assert.Equal([PhoneToken, WatchToken], h.Apns.AlarmTokens);
         var (toPhone, toWatch) = (h.Apns.Alarms[0], h.Apns.Alarms[1]);
         Assert.Equal((toPhone.AlarmId, toPhone.Title, toPhone.Subtitle, toPhone.Body, toPhone.Symbol),
