@@ -63,15 +63,10 @@ public class PagerCriticalTests
         });
         var person = h.AddDevice(r => r.ClientSettings = new JsonObject { ["lfWatchDevice"] = watch.Id.ToString() });
 
-        // The phone first; the watch once the phone has not said it got the page.
         await h.Engine.PageAsync(sender.ToDevice(), person.Id, null, "take 1 tab", Ct);
-        h.Advance(HubEngine.PhoneReceiptWait);
-        await h.Engine.WatchWaitsAsync();
-        lock (h.Apns.Pages)
-        {
-            var (_, _, critical) = Assert.Single(h.Apns.Pages, p => p.Token == "watch-token");
-            Assert.True(critical);
-        }
+        var (token, _, critical) = Only(h);
+        Assert.Equal("watch-token", token);
+        Assert.True(critical);
     }
 
     [Fact]
