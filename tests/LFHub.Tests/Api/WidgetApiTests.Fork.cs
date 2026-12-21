@@ -114,6 +114,20 @@ public sealed class WidgetApiTests(PostgresFixture db) : IClassFixture<PostgresF
     }
 
     [Fact]
+    public async Task WidgetReport_TakesADevicesReport()
+    {
+        var (_, key) = await DeviceAsync("Mac");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/device/widgetreport");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        request.Content = JsonContent.Create(new { timelines = 3, fetch = "ok" });
+        Assert.Equal(HttpStatusCode.NoContent, (await _client.SendAsync(request, Ct)).StatusCode);
+
+        using var anonymous = new HttpRequestMessage(HttpMethod.Post, "/v1/device/widgetreport");
+        anonymous.Content = JsonContent.Create(new { timelines = 3 });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(anonymous, Ct)).StatusCode);
+    }
+
+    [Fact]
     public void WidgetToken_ChangesWithTheKey()
     {
         var id = Guid.NewGuid();

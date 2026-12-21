@@ -599,6 +599,9 @@ public static partial class HubApi
     /// <summary>Fork: the header a BG widget sends its widget token in.</summary>
     internal const string WidgetTokenHeader = "X-LFHub-Widget";
 
+    /// <summary>Fork: the most of a BG widget report the log keeps.</summary>
+    private const int WidgetReportLimit = 2000;
+
     private static IResult UnclaimedMac() =>
         Results.Problem("claim this Mac from your iPhone first, under Settings → LF Hub", statusCode: 403);
 
@@ -831,6 +834,18 @@ public static partial class HubApi
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             var key = ctx.Request.Headers.Authorization.ToString()["Bearer ".Length..].Trim();
             return Results.Ok(new WidgetTokenResponse(HubEngine.WidgetToken(device.Id, HubStore.KeyHashOf(key))));
+        });
+
+        // A Mac's report of what its BG widget did (reloads, fetches, push token), which the app relays
+        // from the App Group, logged as it came, to see why a widget does not update. It holds no token.
+        v1.MapPost("/device/widgetreport", async (JsonObject report, HttpContext ctx, HubStore store,
+            ILogger<HubEngine> log) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var text = report.ToJsonString();
+            if (text.Length > WidgetReportLimit) text = text[..WidgetReportLimit] + "…";
+            log.LogInformation("BG widget report from {Device}: {Report}", device.Id, text);
+            return Results.NoContent();
         });
 
         // What a BG widget shows, for its widget token in the X-LFHub-Widget header: the Live Activity
