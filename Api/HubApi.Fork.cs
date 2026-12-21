@@ -805,7 +805,8 @@ public static partial class HubApi
         });
 
         // A Mac's BG widget shows the Live Activity card as the iPhone that claimed it sets it: that
-        // phone's "laCard" client setting. A phone gets its own; 404 when there is none.
+        // phone's "laCard" client setting, with the meal reminder the phone's card counts down as
+        // "meal". A phone gets its own; 404 when there is none.
         v1.MapGet("/device/card", async (HttpContext ctx, HubStore store) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
@@ -814,9 +815,10 @@ public static partial class HubApi
                 : HubEngine.MacClaims(devices).FirstOrDefault(m => m.Id == device.Id)?.ClaimedBy is { } phone
                     ? devices.FirstOrDefault(d => d.Id == phone)
                     : null;
-            return source?.ClientSettings[CardSettingKey] is JsonObject card
-                ? Results.Content(card.ToJsonString(), "application/json")
-                : Results.NotFound();
+            if (source?.ClientSettings[CardSettingKey] is not JsonObject card) return Results.NotFound();
+            var body = (JsonObject)card.DeepClone();
+            if (source.ClientSettings[HubEngine.MealReminderKey] is JsonObject meal) body["meal"] = meal.DeepClone();
+            return Results.Content(body.ToJsonString(), "application/json");
         });
 
         // With ?ownUser=true, for testing, the Mac is claimed by itself: a user of its own, "Test" until
