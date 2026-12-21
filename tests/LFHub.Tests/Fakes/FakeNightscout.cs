@@ -11,7 +11,17 @@ namespace LFHub.Tests.Fakes;
 internal sealed class FakeNightscout(string host = "ns.example.org") : HttpMessageHandler
 {
     public Dictionary<string, Func<HttpRequestMessage, string>> Routes { get; } = new();
-    public List<string> Requests { get; } = [];
+    private readonly List<string> _requests = [];
+
+    /// The requests so far. The hub fetches readings, devicestatus and treatments side by side, so
+    /// they are recorded under a lock and handed out as a copy.
+    public List<string> Requests
+    {
+        get
+        {
+            lock (_requests) return [.. _requests];
+        }
+    }
 
     public FakeNightscout Route(string path, string body) => Route(path, _ => body);
 
@@ -36,7 +46,7 @@ internal sealed class FakeNightscout(string host = "ns.example.org") : HttpMessa
         var uri = request.RequestUri!;
         if (uri.Host != host || request.Method != HttpMethod.Get)
             throw new InvalidOperationException($"unexpected {request.Method} to {uri.Host}");
-        Requests.Add(uri.AbsolutePath + uri.Query);
+        lock (_requests) _requests.Add(uri.AbsolutePath + uri.Query);
         if (Hang.Contains(uri.AbsolutePath)) await Task.Delay(Timeout.Infinite, ct);
         var body = Routes.TryGetValue(uri.AbsolutePath, out var route) ? route(request) : "[]";
         return new HttpResponseMessage(HttpStatusCode.OK)

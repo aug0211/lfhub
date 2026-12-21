@@ -150,24 +150,8 @@ public sealed partial class PatientState : IDisposable
         await _refresh.WaitAsync(ct);
         try
         {
-            // Profile before devicestatus: the devicestatus values read the profile in effect.
-            foreach (var endpoint in FetchOrder)
-            {
-                if (endpoint != Endpoint.Bg && _rest is null) continue;
-                bool due;
-                lock (_lock) due = force || UtcNow() >= _due[endpoint];
-                if (!due) continue;
-                if (endpoint == Endpoint.Bg) LastBgCheck = UtcNow();
-                if (endpoint == Endpoint.DeviceStatus) LastDeviceStatusCheck = UtcNow();
-                await (endpoint switch
-                {
-                    Endpoint.Bg => FetchBgAsync(ct),
-                    Endpoint.Profile => FetchProfileAsync(ct),
-                    Endpoint.DeviceStatus => FetchDeviceStatusAsync(ct),
-                    Endpoint.Treatments => FetchTreatmentsAsync(ct),
-                    _ => FetchDbSizeAsync(ct),
-                });
-            }
+            // Fork: the lanes side by side (FetchLanes); the profile still goes before devicestatus.
+            await Task.WhenAll(FetchLanes.Select(lane => FetchLaneAsync(lane, force, ct)));
         }
         finally
         {
