@@ -273,12 +273,13 @@ public static class AlarmEvaluator
             body = $"CGM reported: {summary}";
         if (alarm.Type == AlarmType.CalibrationOpportunity) body = CalibrationOpportunityCondition.Body(alarm, data, mmol); // Fork
         body = UrgentLow.Body(alarm, data, mmol) ?? body; // Fork: why the Urgent Low rule fired
+        body = AlarmTitle.Body(alarm, titleOverride, body); // Fork: a renamed alarm's phase
 
         return new AlarmFiring(
             alarm.Id,
             alarm.Type,
             alarm.Name,
-            titleOverride ?? alarm.Type.RawValue(),
+            AlarmTitle.Title(alarm, titleOverride), // Fork: the alarm's own name
             Subtitle(data, mmol, text?.Direction),
             body,
             alarm.SnoozeDuration == 0 ? "Acknowledge" : "Snooze",
