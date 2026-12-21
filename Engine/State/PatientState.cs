@@ -355,7 +355,7 @@ public sealed partial class PatientState : IDisposable
         List<Reading>? entries;
         try
         {
-            entries = DecodeEntries(await GetAsync("sgv", "/api/v1/entries.json", query, ct));
+            entries = DecodeEntries(NoteManualEntries(await GetAsync("sgv", "/api/v1/entries.json", query, ct))); // Fork: finger sticks kept apart
         }
         catch (FetchFailed)
         {
@@ -391,13 +391,13 @@ public sealed partial class PatientState : IDisposable
         if (data.Count == 0) return;
         var now = UtcNow();
         var bg = new Bg(data, now);
-        KeepBundlePart("entries", new JsonArray(data.Select(r => (JsonNode)new JsonObject
+        KeepBundlePart("entries", WithManualEntries(new JsonArray(data.Select(r => (JsonNode)new JsonObject // Fork: with the finger sticks
         {
             ["sgv"] = r.Sgv,
             ["date"] = (long)(r.Date * 1000),
             ["direction"] = r.Direction,
             ["type"] = "sgv",
-        }).ToArray()));
+        }).ToArray())));
         lock (_lock)
         {
             _bg = bg;
@@ -785,6 +785,7 @@ public sealed partial class PatientState : IDisposable
         foreach (var x in arr)
         {
             if (x is not JsonObject o) return null;
+            if (IsManualEntry(o)) continue; // Fork: a finger stick is no CGM reading
             double? value = null;
             foreach (var key in (ReadOnlySpan<string>)["sgv", "mbg", "glucose"])
                 if (o[key] is JsonValue v && v.GetValueKind() == JsonValueKind.Number)

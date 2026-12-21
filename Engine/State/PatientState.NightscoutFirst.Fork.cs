@@ -75,7 +75,7 @@ public sealed partial class PatientState
         List<Reading>? entries;
         try
         {
-            entries = DecodeEntries(await GetAsync("sgv", "/api/v1/entries.json", query, ct));
+            entries = DecodeEntries(NoteManualEntries(await GetAsync("sgv", "/api/v1/entries.json", query, ct)));
         }
         catch (FetchFailed)
         {
