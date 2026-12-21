@@ -263,6 +263,7 @@ internal sealed partial class DeviceStatusState
             OpenApsPredBGs = null;
             OpenApsPredUpdatedTime = null;
         }
+        NoteCalibrationLoop(openaps, eos, updatedTime); // Fork: for the Calibration Opportunity alarm
     }
 
     /// The min/max the snapshot shows for a device with these prediction settings.

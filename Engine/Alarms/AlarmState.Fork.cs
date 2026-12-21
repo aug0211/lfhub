@@ -8,4 +8,7 @@ public sealed partial class AlarmState
     /// never changed in place, since <see cref="Clone"/> shares it.
     /// </summary>
     public Dictionary<Guid, DateTime>? WatchSnoozes { get; set; }
+
+    /// <summary>Fork: when the Calibration Opportunity alarm last fired.</summary>
+    public DateTime? LastCalibrationOpportunityNotified { get; set; }
 }

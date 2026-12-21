@@ -34,6 +34,7 @@ public enum AlarmType
     TempTargetEnd,
     BuildExpire,
     DbSize,
+    CalibrationOpportunity, // Fork
 }
 
 public static class AlarmTypeExtensions
@@ -64,6 +65,7 @@ public static class AlarmTypeExtensions
         (AlarmType.TempTargetEnd, "Temp Target Ended"),
         (AlarmType.BuildExpire, "Looping app expiration"),
         (AlarmType.DbSize, "Nightscout Database Size"),
+        (AlarmType.CalibrationOpportunity, "Calibration Opportunity"), // Fork
     ];
 
     /// The Swift raw value: the JSON wire value and the default notification title.

@@ -7,7 +7,7 @@ namespace LFHub.Engine.State;
 /// fetches. The fetch covers the widest window any device asks for; each device's
 /// values are derived from its own window, as of the fetch, by <see cref="View"/>.
 /// </summary>
-internal sealed class TreatmentsState
+internal sealed partial class TreatmentsState
 {
     /// The last processed response, in Nightscout's order (newest first).
     private List<JsonObject>? _entries;

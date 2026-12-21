@@ -33,6 +33,7 @@ public static class AlarmTypeVisuals
         AlarmType.TempTargetStart => "🎯",
         AlarmType.TempTargetEnd => "🏁",
         AlarmType.Temporary => "🔔",
+        AlarmType.CalibrationOpportunity => "🩸", // Fork
         _ => "🔔",
     };
 
@@ -61,6 +62,7 @@ public static class AlarmTypeVisuals
         AlarmType.OverrideEnd => "stop.circle",
         AlarmType.TempTargetStart => "flag",
         AlarmType.TempTargetEnd => "flag.slash",
+        AlarmType.CalibrationOpportunity => "drop.circle", // Fork
         _ => "bell",
     };
 }

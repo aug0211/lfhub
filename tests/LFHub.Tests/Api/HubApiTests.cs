@@ -621,7 +621,7 @@ public sealed class HubApiTests(PostgresFixture db) : IClassFixture<PostgresFixt
     {
         var (id, key) = await DeviceAsync();
         var me = await (await SendAsync(HttpMethod.Get, "/v1/me", key)).Content.ReadFromJsonAsync<JsonObject>(Ct);
-        Assert.Equal(1, me!["hub"]!["api"]!.GetValue<int>());
+        Assert.Equal(2, me!["hub"]!["api"]!.GetValue<int>());
         Assert.Contains("receipts", me["hub"]!["features"]!.AsArray().Select(f => f!.GetValue<string>()));
         Assert.False(string.IsNullOrEmpty(me["hub"]!["version"]!.GetValue<string>()));
         Assert.True(me["hub"]!.AsObject().ContainsKey("channel"));

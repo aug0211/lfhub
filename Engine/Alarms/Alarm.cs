@@ -138,6 +138,10 @@ public sealed class Alarm
                 a.SoundFile = SoundFile.Builtin("Wrong_Answer"); a.Threshold = 75; a.SnoozeDuration = 1;
                 a.ActiveOption = ActiveOption.Day; a.PlaySoundOption = PlaySoundOption.Day; a.RepeatSoundOption = RepeatSoundOption.Day;
                 break;
+            case AlarmType.CalibrationOpportunity: // Fork: a quiet nudge in the day, at most every 12 hours
+                a.SoundFile = SoundFile.Builtin("Ending_Reached"); a.Threshold = 12; a.PersistentMinutes = 20; a.SnoozeDuration = 0;
+                a.ActiveOption = ActiveOption.Day; a.PlaySoundOption = PlaySoundOption.Never; a.RepeatSoundOption = RepeatSoundOption.Never;
+                break;
         }
         return a;
     }

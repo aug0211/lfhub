@@ -47,6 +47,7 @@ internal static class AlarmConditions
             new FutureCarbsCondition(),
             new MissedBolusCondition(),
             new DBSizeCondition(),
+            new CalibrationOpportunityCondition(), // Fork
         }.ToDictionary(c => c.Type);
 
     /// The Swift side stores these as seconds since 1970 and treats 0 as unset.

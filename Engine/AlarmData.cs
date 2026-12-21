@@ -40,6 +40,8 @@ public sealed record AlarmData
     public required IReadOnlyList<BatterySample> BatteryHistory { get; init; }
     public required IReadOnlyList<CarbSample> RecentCarbs { get; init; }
     public double? DbSizePercentage { get; init; }
+    /// <summary>Fork: what the Calibration Opportunity alarm reads; null without data for it.</summary>
+    public LFHub.Engine.Alarms.CalibrationInputs? Calibration { get; init; }
     /// The unit the BG alarms compare in: true for mmol/L, false for mg/dL.
     public bool Mmol { get; init; }
 

@@ -703,6 +703,7 @@ public sealed partial class PatientState : IDisposable
                 BatteryHistory = s.BatteryHistory.Select(b => new BatterySample(b.Level, b.At)).ToList(),
                 RecentCarbs = (view?.Carbs ?? []).Select(c => new CarbSample(c.Grams, Swift.FromUnix(c.Date))).ToList(),
                 DbSizePercentage = _dbSizePercentage,
+                Calibration = BuildCalibrationInputs(settings, nowUtc, bg, view?.OverrideName), // Fork
             };
         }
     }

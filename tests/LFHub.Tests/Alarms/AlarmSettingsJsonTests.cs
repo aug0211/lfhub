@@ -21,8 +21,8 @@ public class AlarmSettingsJsonTests
     public void Parse_ReadsEveryTypeInSwiftOrder()
     {
         var (alarms, _) = AlarmSettingsJson.Parse(Export);
-        Assert.Equal(26, alarms.Count);
-        Assert.Equal(Enum.GetValues<AlarmType>(), alarms.Take(24).Select(a => a.Type));
+        Assert.Equal(27, alarms.Count);
+        Assert.Equal(Enum.GetValues<AlarmType>(), alarms.Take(25).Select(a => a.Type));
     }
 
     [Fact]
@@ -41,7 +41,7 @@ public class AlarmSettingsJsonTests
     [Fact]
     public void Parse_ReadsEveryChangedOption()
     {
-        var low = AlarmSettingsJson.Parse(Export).Alarms[24];
+        var low = AlarmSettingsJson.Parse(Export).Alarms[25];
         Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1_793_000_000_125).UtcDateTime, low.SnoozedUntil);
         Assert.Equal(Guid.Parse("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"), low.SoundFile.CustomId);
         Assert.Equal("custom:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", low.SoundFile.Id);
@@ -61,7 +61,7 @@ public class AlarmSettingsJsonTests
     [Fact]
     public void Parse_ReadsMissedBolusExtras()
     {
-        var mb = AlarmSettingsJson.Parse(Export).Alarms[25];
+        var mb = AlarmSettingsJson.Parse(Export).Alarms[26];
         Assert.Equal(20, mb.MissedBolusPrebolusWindow);
         Assert.Equal(0.15, mb.MissedBolusIgnoreSmallBolusUnits);
         Assert.Equal(4, mb.MissedBolusIgnoreUnderGrams);
@@ -111,7 +111,7 @@ public class AlarmSettingsJsonTests
         node["alarms"]![0]!["type"] = "Some Future Alert";
         var (alarms, _) = AlarmSettingsJson.ParseLenient(node.ToJsonString(), out var skipped);
         Assert.Equal(1, skipped);
-        Assert.Equal(25, alarms.Count);
+        Assert.Equal(26, alarms.Count);
         Assert.DoesNotContain(alarms, a => a.Id == Guid.Parse("00000000-0000-0000-0000-000000000001"));
     }
 
@@ -123,7 +123,7 @@ public class AlarmSettingsJsonTests
         node["alarms"]![2]!.AsObject().Remove("soundFile");
         var (alarms, _) = AlarmSettingsJson.ParseLenient(node.ToJsonString(), out var skipped);
         Assert.Equal(2, skipped);
-        Assert.Equal(24, alarms.Count);
+        Assert.Equal(25, alarms.Count);
     }
 
     [Fact]
@@ -131,7 +131,7 @@ public class AlarmSettingsJsonTests
     {
         var node = JsonNode.Parse(Export)!;
         node["alarms"]![0]!["type"] = "Some Future Alert";
-        Assert.Equal(25, AlarmSettingsJson.Parse(node.ToJsonString()).Alarms.Count);
+        Assert.Equal(26, AlarmSettingsJson.Parse(node.ToJsonString()).Alarms.Count);
     }
 
     [Fact]
@@ -141,7 +141,7 @@ public class AlarmSettingsJsonTests
         node["alarms"]![3]!["type"] = "Some Future Alert";
         Assert.True(HubEngine.TryParseAlarms(node.ToJsonString(), out var parsed, out var skipped, out var error));
         Assert.Equal(1, skipped);
-        Assert.Equal(25, parsed.Alarms.Count);
+        Assert.Equal(26, parsed.Alarms.Count);
         Assert.Equal("", error);
     }
 

@@ -270,6 +270,7 @@ public static class AlarmEvaluator
         string? body = null;
         if (alarm.Type is AlarmType.MissedReading or AlarmType.NotLooping && text?.CgmSensorStateSummary is { } summary)
             body = $"CGM reported: {summary}";
+        if (alarm.Type == AlarmType.CalibrationOpportunity) body = CalibrationOpportunityCondition.Body(alarm, data, mmol); // Fork
 
         return new AlarmFiring(
             alarm.Id,

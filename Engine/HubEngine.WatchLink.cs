@@ -426,7 +426,8 @@ public sealed partial class HubEngine
         AlarmType.Temporary => null,
         AlarmType.BuildExpire or AlarmType.DbSize => TimeSpan.FromDays(1),
         AlarmType.Battery or AlarmType.BatteryDrop or AlarmType.SensorChange or AlarmType.PumpChange
-            or AlarmType.Cob or AlarmType.Iob or AlarmType.Pump or AlarmType.PumpBattery => TimeSpan.FromHours(1),
+            or AlarmType.Cob or AlarmType.Iob or AlarmType.Pump or AlarmType.PumpBattery
+            or AlarmType.CalibrationOpportunity => TimeSpan.FromHours(1), // Fork: CalibrationOpportunity
         _ => TimeSpan.FromMinutes(1),
     };
 
