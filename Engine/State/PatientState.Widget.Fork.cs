@@ -19,7 +19,7 @@ public sealed partial class PatientState
             foreach (var r in bg)
             {
                 if (r.Date >= from && r.Sgv > 0)
-                    readings.Add(new JsonObject { ["date"] = r.Date, ["mgdl"] = (double)r.Sgv });
+                    readings.Add((JsonNode)new JsonObject { ["date"] = r.Date, ["mgdl"] = (double)r.Sgv });
             }
             return readings;
         }
