@@ -84,18 +84,19 @@ public partial class DexcomShareTests
     public async Task ShareCopyOfADeletedReading_DoesNotFillIn()
     {
         var clock = new Clock();
-        // Nightscout has had nothing for six and a half minutes; Share's newest, 100, is a minute old.
+        // Nightscout has had nothing for half a minute past the fallback; Share's newest, 100, is a minute old.
         var state = NightscoutFirst(clock, new FakeDexcom(clock) { NewestAge = 60 },
             Nightscout(clock, PatientState.ShareFallbackAfter + TimeSpan.FromSeconds(30)), new ListLogger());
         await state.RefreshAsync(false, DeleteCt);
         Assert.Equal((clock.Now.AddSeconds(-60), 100), state.LatestReading);
+        var nightscoutNewest = clock.Now - PatientState.ShareFallbackAfter - TimeSpan.FromSeconds(30);
 
         Assert.Equal(PatientState.DeletedReadingCheck.Dropped,
             await state.ReadingDeletedAsync(Unix(clock.Now.AddSeconds(-60)), DeleteCt));
-        Assert.Equal((clock.Now.AddSeconds(-390), 110), state.LatestReading);
+        Assert.Equal((nightscoutNewest, 110), state.LatestReading);
 
         await state.RefreshAsync(true, DeleteCt);
-        Assert.Equal((clock.Now.AddSeconds(-390), 110), state.LatestReading);
+        Assert.Equal((nightscoutNewest, 110), state.LatestReading);
     }
 
     [Fact]
