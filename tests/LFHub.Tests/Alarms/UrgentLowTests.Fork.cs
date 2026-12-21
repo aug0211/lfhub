@@ -37,7 +37,7 @@ public class UrgentLowTests
         Assert.NotNull(fire);
         Assert.Equal(urgent.Id, fire.AlarmId);
         Assert.Equal("Urgent Low: raw 52, smoothed 61", fire.Body);
-        Assert.Equal("Low BG Alert", fire.Title);
+        Assert.Equal("Urgent Low", fire.Title); // its own name (AlarmTitle)
     }
 
     [Fact]
