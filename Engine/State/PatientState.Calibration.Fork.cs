@@ -39,7 +39,7 @@ public sealed partial class PatientState
         return new CalibrationInputs
         {
             Readings = bg.Where(r => r.Date >= now - 3 * 3600 && r.Date <= now + 60)
-                .Select(r => new CalibrationReading(Swift.FromUnix(r.Date), r.Sgv))
+                .Select(r => new CalibrationReading(Swift.FromUnix(r.Date), r.RawSgv ?? r.Sgv)) // the sensor's own reading, which a calibration corrects
                 .ToList(),
             LatestDirection = bg.Count > 0 ? bg[^1].Direction : null,
             Loop = _status.CalibrationLoop,
