@@ -165,6 +165,7 @@ public sealed partial class HubEngine
         AlarmEvaluation? evaluation = null;
         IReadOnlyList<Guid> disable = [];
         AlarmData? alarmData = null; // Fork: kept for RepeatForNewReading.
+        state.NoteCalibration(device.ClientSettings); // Fork: the Calibration Opportunity alarm waits after one
         if (state.BuildAlarmData(settings, now) is { } data)
         {
             alarmData = data; // Fork

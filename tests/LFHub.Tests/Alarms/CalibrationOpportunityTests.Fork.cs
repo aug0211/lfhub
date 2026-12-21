@@ -6,7 +6,7 @@ namespace LFHub.Tests.Alarms;
 
 /// <summary>
 /// Fork: the Calibration Opportunity alarm fires once glucose has been steady for a while with
-/// nothing in the way, at most once in its quiet hours, and not soon after a finger stick.
+/// nothing in the way, at most once in its quiet hours, and not soon after a calibration.
 /// </summary>
 public class CalibrationOpportunityTests
 {
@@ -80,8 +80,8 @@ public class CalibrationOpportunityTests
         Assert.Contains("exercise", Blockers(steady with { ExerciseTreatment = true }));
         Assert.Empty(Blockers(steady with { Presets = [("Temp target", "Sick day")] }));
         Assert.Contains("new sensor", Blockers(steady with { SensorStart = T0.AddHours(-9) }));
-        Assert.Contains("finger stick taken recently", Blockers(steady with { LastFingerStick = T0.AddHours(-2) }));
-        Assert.Empty(Blockers(steady with { LastFingerStick = T0.AddHours(-13) }));
+        Assert.Contains("calibrated recently", Blockers(steady with { LastCalibration = T0.AddHours(-2) }));
+        Assert.Empty(Blockers(steady with { LastCalibration = T0.AddHours(-13) }));
     }
 
     [Fact]

@@ -30,8 +30,11 @@ public sealed record CalibrationInputs
     public DateTime? SensorStart { get; init; }
     /// <summary>The profile's ISF now, mg/dL per U.</summary>
     public double? ProfileIsf { get; init; }
-    /// <summary>The latest finger stick: a BG Check treatment or an mbg entry (a calibration's too).</summary>
-    public DateTime? LastFingerStick { get; init; }
+    /// <summary>
+    /// When the latest calibration sent from LoopFollow was measured, from any of the patient's phones.
+    /// A finger stick taken only to check does not count.
+    /// </summary>
+    public DateTime? LastCalibration { get; init; }
 }
 
 /// <summary>
@@ -65,7 +68,7 @@ public static class CalibrationOpportunity
     /// than two reversals of 5 mg/dL, over those minutes and the 30 before; a loop at most 15 minutes
     /// old, with insulin pulling glucose down at under 1 mg/dL per minute and its forecast moving less
     /// than 15 mg/dL in 30 minutes; no carbs in 45 minutes, nor 15 g or more in 90; no exercise preset;
-    /// a sensor past its first 24 hours; and no finger stick in <paramref name="quiet"/>.
+    /// a sensor past its first 24 hours; and no calibration in <paramref name="quiet"/>.
     /// </summary>
     public static Result Evaluate(CalibrationInputs inputs, DateTime now, int steadyMinutes, TimeSpan quiet)
     {
@@ -146,7 +149,7 @@ public static class CalibrationOpportunity
 
         if (inputs.SensorStart is { } start && now >= start && now - start < NewSensor) blockers.Add("new sensor");
 
-        if (inputs.LastFingerStick is { } stick && now - stick < quiet) blockers.Add("finger stick taken recently");
+        if (inputs.LastCalibration is { } calibrated && now - calibrated < quiet) blockers.Add("calibrated recently");
 
         var distinct = blockers.Distinct().ToList();
         return new Result(distinct.Count == 0, latest.Mgdl, distinct);
@@ -298,7 +301,7 @@ public static class CalibrationOpportunity
 /// <summary>
 /// Fork: Calibration Opportunity: fires once glucose has been steady for the alarm's
 /// <c>PersistentMinutes</c> (20 by default) with nothing in the way (<see cref="CalibrationOpportunity"/>),
-/// at most once every <c>Threshold</c> hours (12 by default), and not within that long of a finger stick.
+/// at most once every <c>Threshold</c> hours (12 by default), and not within that long of a calibration.
 /// </summary>
 internal sealed class CalibrationOpportunityCondition : IAlarmCondition
 {

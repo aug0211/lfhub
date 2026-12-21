@@ -6,8 +6,7 @@ internal sealed partial class TreatmentsState
     /// <param name="Carbs">Carbs eaten, without fat/protein equivalents.</param>
     /// <param name="ExerciseTreatment">A Nightscout "Exercise" treatment is running.</param>
     /// <param name="TempTargetReason">The running temp target's reason ("" without one); null with none running.</param>
-    /// <param name="LastBgCheck">The latest BG Check treatment.</param>
-    public sealed record CalibrationView(IReadOnlyList<CarbSample> Carbs, bool ExerciseTreatment, string? TempTargetReason, DateTime? LastBgCheck);
+    public sealed record CalibrationView(IReadOnlyList<CarbSample> Carbs, bool ExerciseTreatment, string? TempTargetReason);
 
     /// <summary>Fork: the treatments of the last fetch that bear on calibrating now; null before any fetch.</summary>
     public CalibrationView? CalibrationTreatments(DateTime nowUtc)
@@ -17,7 +16,6 @@ internal sealed partial class TreatmentsState
         var carbs = new List<CarbSample>();
         var tempTargets = new List<(double Start, double Duration, string? Reason)>();
         var exercise = false;
-        double? lastBgCheck = null;
         foreach (var e in _entries)
         {
             if (Swift.TreatmentDate(e) is not { } at || at > now + 60 || at < now - 2 * 24 * 3600) continue;
@@ -34,9 +32,6 @@ internal sealed partial class TreatmentsState
                 case "Temporary Target":
                     tempTargets.Add((at, (Swift.Dbl(e, "duration") ?? 5) * 60, Swift.Str(e, "reason")));
                     break;
-                case "BG Check":
-                    if (lastBgCheck is null || at > lastBgCheck) lastBgCheck = at;
-                    break;
             }
         }
 
@@ -46,7 +41,7 @@ internal sealed partial class TreatmentsState
             reason = duration > 0 && now < start + duration ? why ?? "" : null;
 
         carbs.Sort((l, r) => l.Date.CompareTo(r.Date));
-        return new CalibrationView(carbs, exercise, reason, lastBgCheck is { } b ? Swift.FromUnix(b) : null);
+        return new CalibrationView(carbs, exercise, reason);
     }
 
     /// <summary>
