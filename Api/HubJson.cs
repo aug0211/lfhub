@@ -96,6 +96,7 @@ public static class HubJson
 [JsonSerializable(typeof(PageCancelResponse))] // Fork: Pager
 [JsonSerializable(typeof(MacEntry))] // Fork: Macs
 [JsonSerializable(typeof(MacListResponse))] // Fork: Macs
+[JsonSerializable(typeof(WidgetTokenResponse))] // Fork: a Mac's BG widget
 [JsonSerializable(typeof(UsersResponse))] // Fork: users
 [JsonSerializable(typeof(UserEntry))] // Fork: users
 [JsonSerializable(typeof(UserNameRequest))] // Fork: users
