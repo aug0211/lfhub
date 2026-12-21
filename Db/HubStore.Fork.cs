@@ -7,6 +7,17 @@ namespace LFHub.Db;
 
 public sealed partial class HubStore
 {
+    /// <summary>Fork: the hash the hub keeps of a device key, as it keys a widget token (HubEngine.WidgetToken).</summary>
+    internal static string KeyHashOf(string key) => Hash(key);
+
+    /// <summary>Fork: the hash kept of a device's key; null for no such device. For its widget token.</summary>
+    public async Task<string?> KeyHashAsync(Guid deviceId)
+    {
+        await using var cmd = _ds.CreateCommand("SELECT key_hash FROM lfhub.devices WHERE id = @id");
+        cmd.Parameters.AddWithValue("id", deviceId);
+        return await cmd.ExecuteScalarAsync() as string;
+    }
+
     /// <summary>
     /// Fork: the fork's own tables, made if they are missing as the migrations finish, under their
     /// lock (<see cref="Migrate(int)"/>), rather than as migrations, so the schema version stays

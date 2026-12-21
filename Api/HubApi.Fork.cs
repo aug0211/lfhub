@@ -5,6 +5,9 @@ using LFHub.Engine;
 
 namespace LFHub.Api;
 
+/// <summary>Fork: GET /v1/device/widgettoken: the device's widget token.</summary>
+public sealed record WidgetTokenResponse(string Token);
+
 /// <summary>Fork: PUT /v1/device/name: the name a device gives itself.</summary>
 public sealed record DeviceNameRequest(string? Name);
 
@@ -591,7 +594,10 @@ public static partial class HubApi
         at is { } time ? new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)).ToUnixTimeSeconds() : null;
 
     /// <summary>Fork: the client setting an iPhone keeps its Live Activity card's look in, for its Mac.</summary>
-    internal const string CardSettingKey = "laCard";
+    internal const string CardSettingKey = HubEngine.CardSettingKey;
+
+    /// <summary>Fork: the header a BG widget sends its widget token in.</summary>
+    internal const string WidgetTokenHeader = "X-LFHub-Widget";
 
     private static IResult UnclaimedMac() =>
         Results.Problem("claim this Mac from your iPhone first, under Settings → LF Hub", statusCode: 403);
@@ -811,14 +817,37 @@ public static partial class HubApi
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
             var devices = await store.DevicesForPatientAsync(device.PatientId);
-            var source = !HubEngine.IsMac(device) ? device
-                : HubEngine.MacClaims(devices).FirstOrDefault(m => m.Id == device.Id)?.ClaimedBy is { } phone
-                    ? devices.FirstOrDefault(d => d.Id == phone)
-                    : null;
+            var source = HubEngine.CardSource(device, devices);
             if (source?.ClientSettings[CardSettingKey] is not JsonObject card) return Results.NotFound();
             var body = (JsonObject)card.DeepClone();
             if (source.ClientSettings[HubEngine.MealReminderKey] is JsonObject meal) body["meal"] = meal.DeepClone();
             return Results.Content(body.ToJsonString(), "application/json");
+        });
+
+        // A device's widget token, for its BG widget, which reads GET /v1/widget with it while the app is
+        // closed. The widget keeps no device key; the token reads nothing else (HubEngine.WidgetToken).
+        v1.MapGet("/device/widgettoken", async (HttpContext ctx, HubStore store) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var key = ctx.Request.Headers.Authorization.ToString()["Bearer ".Length..].Trim();
+            return Results.Ok(new WidgetTokenResponse(HubEngine.WidgetToken(device.Id, HubStore.KeyHashOf(key))));
+        });
+
+        // What a BG widget shows, for its widget token in the X-LFHub-Widget header: the Live Activity
+        // snapshot, the readings of its graph, and the card look and meal reminder of the iPhone whose
+        // card it shows (HubEngine.WidgetBody). 404 while the hub has no snapshot.
+        v1.MapGet("/widget", async (HttpContext ctx, HubStore store, HubEngine engine) =>
+        {
+            var token = ctx.Request.Headers[WidgetTokenHeader].ToString();
+            if (HubEngine.WidgetTokenDevice(token) is not { } id
+                || await store.KeyHashAsync(id) is not { } keyHash
+                || !HubEngine.WidgetTokenMatches(token, id, keyHash)
+                || await store.DeviceAsync(id) is not { } device)
+                return Results.Unauthorized();
+            var devices = await store.DevicesForPatientAsync(device.PatientId);
+            return engine.WidgetBody(device, devices) is { } body
+                ? Results.Content(body.ToJsonString(), "application/json")
+                : Results.NotFound();
         });
 
         // With ?ownUser=true, for testing, the Mac is claimed by itself: a user of its own, "Test" until
