@@ -381,6 +381,8 @@ public sealed partial class PatientState : IDisposable
             ["date"] = (long)(r.Date * 1000),
             ["direction"] = r.Direction,
             ["type"] = "sgv",
+            ["rawSgv"] = r.RawSgv, // Fork: null from Share, whose raw reading is unknown
+            ["sgvKind"] = r.Kind, // Fork
         }).ToArray())));
         lock (_lock)
         {
@@ -660,7 +662,7 @@ public sealed partial class PatientState : IDisposable
             var bg = _bg?.Window(settings.DownloadDays) ?? [];
             List<GlucoseValue> bgReadings = _bg is null && LastKnownReading is { } known
                 ? [new GlucoseValue(known.Mgdl, known.At)]
-                : bg.TakeLast(AlarmBgReadings).Select(r => new GlucoseValue(r.Sgv, Swift.FromUnix(r.Date))).ToList();
+                : bg.TakeLast(AlarmBgReadings).Select(r => new GlucoseValue(r.Sgv, Swift.FromUnix(r.Date), r.RawSgv)).ToList(); // Fork: raw
 
             return new AlarmData
             {
@@ -688,6 +690,7 @@ public sealed partial class PatientState : IDisposable
                 RecentCarbs = (view?.Carbs ?? []).Select(c => new CarbSample(c.Grams, Swift.FromUnix(c.Date))).ToList(),
                 DbSizePercentage = _dbSizePercentage,
                 Calibration = BuildCalibrationInputs(settings, nowUtc, bg, view?.OverrideName), // Fork
+                SmoothingOn = SmoothingOn(now, bg), // Fork: for the Urgent Low rule
             };
         }
     }
@@ -756,7 +759,9 @@ public sealed partial class PatientState : IDisposable
             all[0].TimeZone);
     }
 
-    internal sealed record Reading(int Sgv, double Date, string? Direction);
+    /// <param name="RawSgv">Fork: the raw CGM reading; null when unknown, as from Dexcom Share.</param>
+    /// <param name="Kind">Fork: Trio's sgvKind ("smoothed", "raw", "raw_watch"); null from Share.</param>
+    internal sealed record Reading(int Sgv, double Date, string? Direction, int? RawSgv = null, string? Kind = null);
 
     /// <summary>
     /// One entries.json response as ShareGlucoseData decodes it, dates in seconds rounded
@@ -787,7 +792,7 @@ public sealed partial class PatientState : IDisposable
                 direction = d;
             }
             var seconds = Math.Round(dv.GetValue<double>() / 1000, MidpointRounding.ToEven);
-            readings.Add(new Reading(Swift.RoundToInt(sgv), seconds, direction));
+            readings.Add(WithRaw(new Reading(Swift.RoundToInt(sgv), seconds, direction), o)); // Fork: rawSgv, sgvKind
         }
         return readings;
     }

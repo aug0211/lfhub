@@ -59,6 +59,8 @@ public sealed class Alarm
     public int? BolusCountThreshold { get; set; }
     public int? BolusWindowMinutes { get; set; }
     public int? SensorLifetimeDays { get; set; }
+    /// <summary>Fork: a Low alarm with the Urgent Low rule: it fires on the raw reading too (UrgentLow).</summary>
+    public bool? UseRawBG { get; set; }
 
     public Alarm Clone() => (Alarm)MemberwiseClone();
 

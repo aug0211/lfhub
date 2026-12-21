@@ -203,6 +203,7 @@ internal sealed partial class DeviceStatusState
     private void ApplyOpenAps(JsonObject ds, JsonObject openaps, DateTime now, NsProfile? profile, TimeZoneInfo fallback)
     {
         Device = Swift.Str(ds, "device") ?? "";
+        NoteSmoothing(openaps); // Fork: whether Trio smooths glucose, even from a failed loop
         if (Swift.Has(openaps, "failureReason")) return;
 
         var suggested = Swift.Obj(openaps, "suggested");

@@ -3,7 +3,8 @@ namespace LFHub.Engine;
 // Mirrors LoopFollow's alarm input (Alarm/AlarmData.swift and its element
 // types). All times are UTC; series are oldest first.
 
-public sealed record GlucoseValue(int Sgv, DateTime Date);
+/// <param name="RawSgv">Fork: the raw CGM reading when Sgv is Trio's smoothed value; null when unknown.</param>
+public sealed record GlucoseValue(int Sgv, DateTime Date, int? RawSgv = null);
 
 public sealed record BolusEntry(double Units, DateTime Date);
 
@@ -42,6 +43,11 @@ public sealed record AlarmData
     public double? DbSizePercentage { get; init; }
     /// <summary>Fork: what the Calibration Opportunity alarm reads; null without data for it.</summary>
     public LFHub.Engine.Alarms.CalibrationInputs? Calibration { get; init; }
+    /// <summary>
+    /// Fork: Trio smooths glucose: its latest devicestatus says so, or recent readings are smoothed. With
+    /// it on and the newest reading's raw value unknown, the Urgent Low rule raises its limit.
+    /// </summary>
+    public bool SmoothingOn { get; init; }
     /// The unit the BG alarms compare in: true for mmol/L, false for mg/dL.
     public bool Mmol { get; init; }
 

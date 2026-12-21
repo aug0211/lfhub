@@ -9,7 +9,7 @@ namespace LFHub.Api;
 /// </summary>
 public static partial class HubInfo
 {
-    public const int Api = 2; // Fork: 2 checks Calibration Opportunity
+    public const int Api = 3; // Fork: 2 checks Calibration Opportunity; 3 the Urgent Low rule (Use raw BG too)
 
     /// <summary>The hub's version, from the assembly (without the build metadata).</summary>
     public static readonly string Version =

@@ -212,7 +212,8 @@ public sealed partial class HubEngine
         else if (RepeatDue(active, now))
         {
             // A repeating alarm is delivered again; any other alarm until the phone confirms one of its pushes.
-            active = send = WithNewestReading(active with { LastPushAt = now }, alarmData, settings.Mmol, state.LatestDirection); // Fork: the newest BG, not the one it fired on
+            active = send = WithNewestReading(active with { LastPushAt = now }, alarmData, settings.Mmol, state.LatestDirection,
+                alarms.FirstOrDefault(a => a.Id == active.AlarmId)); // Fork: the newest BG, not the one it fired on
         }
         else if (RepeatForNewReading(active, alarmState, alarmData, settings.Mmol, state.LatestDirection, now) is { } again)
         {

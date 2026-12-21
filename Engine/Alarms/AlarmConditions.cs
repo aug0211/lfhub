@@ -78,6 +78,7 @@ internal sealed class LowBGCondition : IAlarmCondition
 
     public bool Evaluate(Alarm alarm, AlarmData data, DateTime now, AlarmState state, out string? title)
     {
+        if (alarm.UseRawBG == true) return UrgentLow.Evaluate(this, alarm, data, now, state, out title); // Fork
         title = null;
         if (alarm.BelowBG is not { } below) return false;
         if (data.BgReadings.Count == 0 || data.BgReadings[^1].Sgv <= 0) return false;

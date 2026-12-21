@@ -32,8 +32,16 @@ public sealed partial class HubEngine
     /// the reading it fired on; a repeat minutes later, and the watch's copy of it, would otherwise
     /// still show that one, though a newer reading has come.
     /// </summary>
-    private static ActiveAlarm WithNewestReading(ActiveAlarm alarm, AlarmData? data, bool mmol, string? direction) =>
-        data is { BgReadings.Count: > 0 } ? alarm with { Subtitle = AlarmEvaluator.Subtitle(data, mmol, direction) } : alarm;
+    /// An Urgent Low alert's text (<paramref name="config"/>) says the newest raw and smoothed values too.
+    private static ActiveAlarm WithNewestReading(ActiveAlarm alarm, AlarmData? data, bool mmol, string? direction,
+        Alarm? config = null) =>
+        data is { BgReadings.Count: > 0 }
+            ? alarm with
+            {
+                Subtitle = AlarmEvaluator.Subtitle(data, mmol, direction),
+                Body = config is null ? alarm.Body : UrgentLow.Body(config, data, mmol) ?? alarm.Body,
+            }
+            : alarm;
 
     /// Fork: the least time between two pushes to a watch complication token, so a CGM that
     /// reads every minute does not spend the watch's widget push budget five times as fast.

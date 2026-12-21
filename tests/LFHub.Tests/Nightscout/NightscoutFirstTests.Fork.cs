@@ -6,7 +6,7 @@ namespace LFHub.Tests.Nightscout;
 /// <summary>
 /// Fork: with <c>LFHUB_NIGHTSCOUT_FIRST</c>, BG comes from Nightscout, even when Share's reading is
 /// newer, and Share is not asked at all; Share's newer readings fill in once Nightscout has had nothing
-/// for six minutes; and the log times each source's newest reading. Share's readings here are 100-106,
+/// for 330 seconds; and the log times each source's newest reading. Share's readings here are 100-106,
 /// Nightscout's 110-114.
 /// </summary>
 public partial class DexcomShareTests
@@ -34,7 +34,7 @@ public partial class DexcomShareTests
     }
 
     [Fact]
-    public async Task NightscoutFirst_ShareFillsIn_OnceNightscoutHasHadNothingForSixMinutes()
+    public async Task NightscoutFirst_ShareFillsIn_OnceNightscoutHasHadNothingFor330Seconds()
     {
         var clock = new Clock();
         var log = new ListLogger();

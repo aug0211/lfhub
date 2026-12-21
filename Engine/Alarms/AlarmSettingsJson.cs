@@ -70,6 +70,7 @@ public static class AlarmSettingsJson
         BolusCountThreshold = Int(e, "bolusCountThreshold"),
         BolusWindowMinutes = Int(e, "bolusWindowMinutes"),
         SensorLifetimeDays = Int(e, "sensorLifetimeDays"),
+        UseRawBG = Bool(e, "useRawBG"), // Fork
     };
 
     /// AlarmConfiguration uses the synthesized Codable: every non-optional key is required.
@@ -148,6 +149,7 @@ public static class AlarmSettingsJson
         WriteNumber(w, "bolusCountThreshold", a.BolusCountThreshold);
         WriteNumber(w, "bolusWindowMinutes", a.BolusWindowMinutes);
         WriteNumber(w, "sensorLifetimeDays", a.SensorLifetimeDays);
+        if (a.UseRawBG is { } useRawBG) w.WriteBoolean("useRawBG", useRawBG); // Fork
         w.WriteEndObject();
     }
 

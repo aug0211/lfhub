@@ -16,8 +16,9 @@ public sealed partial class PatientState
     /// Fork: BG from Nightscout first, Share as its fallback (LFHUB_NIGHTSCOUT_FIRST, on unless "false").
     public bool NightscoutFirst { get; init; }
 
-    /// Fork: how old Nightscout's newest reading may be before Share's newer readings fill in.
-    internal static readonly TimeSpan ShareFallbackAfter = TimeSpan.FromMinutes(6);
+    /// Fork: how old Nightscout's newest reading may be before Share's newer readings fill in: one
+    /// missed reading and half a minute, as LoopFollow falls back.
+    internal static readonly TimeSpan ShareFallbackAfter = TimeSpan.FromSeconds(330);
 
     /// Fork: each source's newest reading the log has timed, by name, as Unix seconds.
     private readonly Dictionary<string, double> _timedNewest = new(StringComparer.Ordinal);
@@ -25,7 +26,7 @@ public sealed partial class PatientState
     private const string NightscoutSource = "Nightscout";
     private const string ShareSource = "Dexcom Share";
 
-    /// Fork: BG with Nightscout first; Share fills in once Nightscout has had nothing for six minutes.
+    /// Fork: BG with Nightscout first; Share fills in once Nightscout has had nothing for 330 seconds.
     private async Task FetchNightscoutFirstAsync(DexcomShare dexcom, int days, int bgUpdateDelay, TimeZoneInfo zone,
         CancellationToken ct)
     {
@@ -41,7 +42,7 @@ public sealed partial class PatientState
             }
         }
 
-        // Nightscout failed, has nothing, or has had nothing new for six minutes.
+        // Nightscout failed, has nothing, or has had nothing new for 330 seconds.
         var share = await ShareReadingsAsync(dexcom, 24 * days * 12, ct);
         if (share is { Count: > 0 })
         {
