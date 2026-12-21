@@ -48,6 +48,11 @@ public sealed record AlarmData
     /// it on and the newest reading's raw value unknown, the Urgent Low rule raises its limit.
     /// </summary>
     public bool SmoothingOn { get; init; }
+    /// <summary>
+    /// Fork: whether this data can tell if Trio smooths: a devicestatus said, or recent readings carry
+    /// Trio's sgvKind. When it cannot, the check uses what it last knew (UrgentLow.Remember).
+    /// </summary>
+    public bool SmoothingKnown { get; init; }
     /// The unit the BG alarms compare in: true for mmol/L, false for mg/dL.
     public bool Mmol { get; init; }
 

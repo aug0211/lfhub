@@ -138,6 +138,36 @@ public class UrgentLowTests
         Assert.Null(Eval([plain], Readings([70, 63], [66, null]), T0).Fire);
     }
 
+    private static AlarmState ClearedCurrent(AlarmState state)
+    {
+        var copy = state.Clone();
+        copy.CurrentAlarmId = null;
+        return copy;
+    }
+
+    [Fact]
+    public void WhatTheCheckLastKnew_StandsInForADayWhenItCannotTell()
+    {
+        var urgent = Low();
+        // A check that knows Trio smooths.
+        var known = Eval([urgent], Data(T0, [90, 88], d => d with { SmoothingOn = true, SmoothingKnown = true }), T0);
+        Assert.Null(known.Fire);
+        Assert.True(known.State.RememberedSmoothingOn);
+
+        // After a restart with Nightscout down, Share fills in: no devicestatus, no tags, no raw reading.
+        AlarmData Share(DateTime now) => Data(now, [70, 63], d => d with
+        {
+            BgReadings = [.. d.BgReadings.Select(g => g with { RawSgv = null })],
+        });
+        var t1 = T0.AddHours(2);
+        var restarted = Eval([urgent], Share(t1), t1, ClearedCurrent(known.State).Checked(t1));
+        Assert.True(Fires(restarted, urgent));
+        Assert.Equal("Urgent Low: smoothed 63, raw BG unavailable, limit raised by 10 mg/dL", restarted.Fire!.Body);
+
+        var t2 = T0.AddHours(25);
+        Assert.Null(Eval([urgent], Share(t2), t2, ClearedCurrent(known.State).Checked(t2)).Fire);
+    }
+
     [Fact]
     public void UseRawBG_IsReadAndWritten_AndAbsentStaysUnset()
     {

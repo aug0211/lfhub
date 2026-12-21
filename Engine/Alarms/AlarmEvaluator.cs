@@ -74,6 +74,7 @@ public static class AlarmEvaluator
         var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         data = data with { Mmol = mmol };
         var s = state.Clone();
+        data = UrgentLow.Remember(data, s, now); // Fork: what the check last knew about Trio's smoothing
         Guid? stopped = null;
         var disable = new List<Guid>();
 

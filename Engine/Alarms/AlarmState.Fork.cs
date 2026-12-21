@@ -11,4 +11,11 @@ public sealed partial class AlarmState
 
     /// <summary>Fork: when the Calibration Opportunity alarm last fired.</summary>
     public DateTime? LastCalibrationOpportunityNotified { get; set; }
+
+    /// <summary>
+    /// Fork: whether Trio smoothed glucose the last time a check could tell, and when, for a check that
+    /// cannot: after a restart while Nightscout is down and Dexcom Share fills in.
+    /// </summary>
+    public bool? RememberedSmoothingOn { get; set; }
+    public DateTime? RememberedSmoothingAt { get; set; }
 }

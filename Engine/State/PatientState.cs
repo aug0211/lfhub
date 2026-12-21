@@ -660,9 +660,10 @@ public sealed partial class PatientState : IDisposable
             var overrides = view?.Overrides ?? [];
             var tempTargets = view?.TempTargets ?? [];
             var bg = _bg?.Window(settings.DownloadDays) ?? [];
+            var smoothingOn = SmoothingOn(now, bg); // Fork: for the Urgent Low rule
             List<GlucoseValue> bgReadings = _bg is null && LastKnownReading is { } known
                 ? [new GlucoseValue(known.Mgdl, known.At)]
-                : bg.TakeLast(AlarmBgReadings).Select(r => new GlucoseValue(r.Sgv, Swift.FromUnix(r.Date), r.RawSgv)).ToList(); // Fork: raw
+                : bg.TakeLast(AlarmBgReadings).Select(r => new GlucoseValue(r.Sgv, Swift.FromUnix(r.Date), AlarmRaw(r, smoothingOn))).ToList(); // Fork: raw
 
             return new AlarmData
             {
@@ -690,7 +691,8 @@ public sealed partial class PatientState : IDisposable
                 RecentCarbs = (view?.Carbs ?? []).Select(c => new CarbSample(c.Grams, Swift.FromUnix(c.Date))).ToList(),
                 DbSizePercentage = _dbSizePercentage,
                 Calibration = BuildCalibrationInputs(settings, nowUtc, bg, view?.OverrideName), // Fork
-                SmoothingOn = SmoothingOn(now, bg), // Fork: for the Urgent Low rule
+                SmoothingOn = smoothingOn, // Fork
+                SmoothingKnown = SmoothingKnown(now, bg), // Fork
             };
         }
     }
@@ -794,7 +796,7 @@ public sealed partial class PatientState : IDisposable
             var seconds = Math.Round(dv.GetValue<double>() / 1000, MidpointRounding.ToEven);
             readings.Add(WithRaw(new Reading(Swift.RoundToInt(sgv), seconds, direction), o)); // Fork: rawSgv, sgvKind
         }
-        return readings;
+        return WithoutUntaggedCopies(readings); // Fork: Trio's entry, not a bridge's copy of it
     }
 
     /// <summary>

@@ -24,6 +24,9 @@ internal static class UrgentLow
     public static double RaisedLimit(double belowMgdl, bool mmol) =>
         belowMgdl + (mmol ? RaisedMmol * MmolToMgdl : RaisedMgdl);
 
+    /// How long what a check last knew about smoothing stands in for a check that cannot tell.
+    public static readonly TimeSpan RememberFor = TimeSpan.FromHours(24);
+
     public static bool Evaluate(LowBGCondition low, Alarm alarm, AlarmData data, DateTime now, AlarmState state,
         out string? title)
     {
@@ -36,6 +39,24 @@ internal static class UrgentLow
         }
         if (low.Evaluate(plain, data, now, state, out title)) return true;
         return low.Evaluate(plain, OnRaw(data), now, state, out title);
+    }
+
+    /// <summary>
+    /// The check's smoothing state: as the data says when it can tell, which is remembered; else, within
+    /// 24 hours, as last remembered. A restart while Nightscout is down then still knows Trio smooths.
+    /// </summary>
+    public static AlarmData Remember(AlarmData data, AlarmState state, DateTime now)
+    {
+        if (data.SmoothingKnown)
+        {
+            state.RememberedSmoothingOn = data.SmoothingOn;
+            state.RememberedSmoothingAt = now;
+            return data;
+        }
+        return !data.SmoothingOn && state.RememberedSmoothingOn == true
+            && state.RememberedSmoothingAt is { } at && now - at <= RememberFor
+                ? data with { SmoothingOn = true }
+                : data;
     }
 
     /// The readings with each raw value in place of the smoothed one, where it is known.

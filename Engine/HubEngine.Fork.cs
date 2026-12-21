@@ -39,7 +39,7 @@ public sealed partial class HubEngine
             ? alarm with
             {
                 Subtitle = AlarmEvaluator.Subtitle(data, mmol, direction),
-                Body = config is null ? alarm.Body : UrgentLow.Body(config, data, mmol) ?? alarm.Body,
+                Body = config is { Type: AlarmType.Low, UseRawBG: true } ? UrgentLow.Body(config, data, mmol) : alarm.Body,
             }
             : alarm;
 

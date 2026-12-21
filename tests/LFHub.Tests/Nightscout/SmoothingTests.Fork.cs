@@ -68,10 +68,46 @@ public partial class DexcomShareTests
 
         var newest = BundleEntries(state)[0]!;
         Assert.Equal(61, newest["rawSgv"]!.GetValue<int>());
-        Assert.Equal("raw", newest["sgvKind"]!.GetValue<string>());
+        Assert.Null(newest["sgvKind"]);
         var data = state.BuildAlarmData(ClientSettings.Default, clock.Now)!;
         Assert.Equal([70, 61], data.BgReadings.Select(g => g.RawSgv));
         Assert.False(data.SmoothingOn);
+        Assert.False(data.SmoothingKnown);
+    }
+
+    [Fact]
+    public async Task WhileTrioSmooths_AnUntaggedReadingsRawValueIsUnknown()
+    {
+        // Another uploader's entry may carry Share's copy of the smoothed value: it is no raw reading.
+        var clock = new Clock();
+        var ns = NightscoutWith(
+                Sgv(clock.Now, 61),
+                Sgv(clock.Now.AddMinutes(-5), 70, 66, "smoothed"))
+            .Route("/api/v1/devicestatus.json", TrioStatus(clock.Now.AddMinutes(-1), true));
+        var state = NightscoutOnly(clock, ns);
+        await state.RefreshAsync(false, SmoothingCt);
+
+        var data = state.BuildAlarmData(ClientSettings.Default, clock.Now)!;
+        Assert.Equal([66, null], data.BgReadings.Select(g => g.RawSgv));
+        Assert.True(data.SmoothingOn);
+        Assert.True(LFHub.Engine.Alarms.UrgentLow.RawUnavailable(data));
+    }
+
+    [Fact]
+    public async Task ABridgesCopyOfTriosEntry_IsDropped()
+    {
+        var clock = new Clock();
+        var state = NightscoutOnly(clock, NightscoutWith(
+            Sgv(clock.Now.AddSeconds(10), 61),
+            Sgv(clock.Now, 61, 52, "smoothed"),
+            Sgv(clock.Now.AddMinutes(-5), 70, 66, "smoothed"),
+            Sgv(clock.Now.AddMinutes(-10), 75)));
+        await state.RefreshAsync(false, SmoothingCt);
+
+        var data = state.BuildAlarmData(ClientSettings.Default, clock.Now.AddSeconds(20))!;
+        Assert.Equal([75, 70, 61], data.BgReadings.Select(g => g.Sgv));
+        Assert.Equal(52, data.BgReadings[^1].RawSgv);
+        Assert.Equal(3, BundleEntries(state).Count);
     }
 
     [Fact]
@@ -103,7 +139,9 @@ public partial class DexcomShareTests
         var state = NightscoutOnly(clock, ns);
         await state.RefreshAsync(false, SmoothingCt);
 
-        Assert.Equal(expected, state.BuildAlarmData(ClientSettings.Default, clock.Now)!.SmoothingOn);
+        var data = state.BuildAlarmData(ClientSettings.Default, clock.Now)!;
+        Assert.Equal(expected, data.SmoothingOn);
+        Assert.True(data.SmoothingKnown); // the reading is tagged
     }
 
     [Fact]
