@@ -152,6 +152,38 @@ public sealed class MacClaimApiTests(PostgresFixture db) : IClassFixture<Postgre
     }
 
     [Fact]
+    public async Task ClaimedMac_TakesTheCardOfTheIPhoneThatClaimedIt()
+    {
+        var dad = await PersonAsync("Dad’s iPhone 16");
+        var mac = await PersonAsync("Dad’s Mac mini", mac: true);
+        (await SendAsync(HttpMethod.Put, "/v1/device/clientsettings", dad.Key, new
+        {
+            timeZone = "America/New_York",
+            laCard = new
+            {
+                slots = new[] { "delta", "timeSinceReading", "iob", "cob" },
+                cardColor = true,
+                graph = true,
+                clock24h = false,
+                dynamicBGColor = false,
+            },
+        })).EnsureSuccessStatusCode();
+
+        // Unclaimed, the Mac has no card to take.
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, "/v1/device/card", mac.Key)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await ClaimAsync(dad.Key, mac.Id)).StatusCode);
+        var card = await BodyAsync(await SendAsync(HttpMethod.Get, "/v1/device/card", mac.Key));
+        Assert.True(card["cardColor"]!.GetValue<bool>());
+        Assert.Equal("timeSinceReading", card["slots"]![1]!.GetValue<string>());
+
+        // A phone gets its own; one without a card, none.
+        Assert.True((await BodyAsync(await SendAsync(HttpMethod.Get, "/v1/device/card", dad.Key)))["graph"]!.GetValue<bool>());
+        var other = await PersonAsync("User's iPhone");
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, "/v1/device/card", other.Key)).StatusCode);
+    }
+
+    [Fact]
     public async Task ClaimedMac_ShowsItsPersonsPages_AndIsNoPersonOfItsOwn()
     {
         var dad = await PersonAsync("Dad’s iPhone");

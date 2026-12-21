@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Nodes;
 using LFHub.Db;
 using LFHub.Engine;
 
@@ -589,6 +590,9 @@ public static partial class HubApi
     private static long? UnixSeconds(DateTime? at) =>
         at is { } time ? new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)).ToUnixTimeSeconds() : null;
 
+    /// <summary>Fork: the client setting an iPhone keeps its Live Activity card's look in, for its Mac.</summary>
+    internal const string CardSettingKey = "laCard";
+
     private static IResult UnclaimedMac() =>
         Results.Problem("claim this Mac from your iPhone first, under Settings → LF Hub", statusCode: 403);
 
@@ -798,6 +802,21 @@ public static partial class HubApi
             var devices = await store.DevicesForPatientAsync(device.PatientId);
             return Results.Ok(new MacListResponse(HubEngine.MacClaims(devices)
                 .Select(m => new MacEntry(m.Id, m.ClaimedBy, m.ClaimedByName)).ToList()));
+        });
+
+        // A Mac's BG widget shows the Live Activity card as the iPhone that claimed it sets it: that
+        // phone's "laCard" client setting. A phone gets its own; 404 when there is none.
+        v1.MapGet("/device/card", async (HttpContext ctx, HubStore store) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var devices = await store.DevicesForPatientAsync(device.PatientId);
+            var source = !HubEngine.IsMac(device) ? device
+                : HubEngine.MacClaims(devices).FirstOrDefault(m => m.Id == device.Id)?.ClaimedBy is { } phone
+                    ? devices.FirstOrDefault(d => d.Id == phone)
+                    : null;
+            return source?.ClientSettings[CardSettingKey] is JsonObject card
+                ? Results.Content(card.ToJsonString(), "application/json")
+                : Results.NotFound();
         });
 
         // With ?ownUser=true, for testing, the Mac is claimed by itself: a user of its own, "Test" until
