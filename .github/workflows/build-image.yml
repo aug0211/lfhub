@@ -12,6 +12,12 @@ name: Build and Push lfhub Image
 # that sets the version itself (a release sync) is built as it is. Forks build without
 # bumping. The bump pushes with the LFHUB_TOKEN_AUTOBUMP secret when it exists (needed
 # once dev is protected), otherwise with the workflow's token.
+#
+# Fork: the image is built alongside the tests, for linux/amd64 only (the Heroku dyno),
+# with its layers cached between runs, and from the pushed commit, as a fork never bumps.
+# It is pushed whatever the tests find; only a run whose tests pass is deployed, by its
+# commit's SHA. Formatting is checked for whitespace only: the build already fails on
+# every analyzer warning.
 
 on:
   push:
@@ -53,7 +59,7 @@ jobs:
         run: dotnet build lfhub.slnx -c Release
 
       - name: Check formatting
-        run: dotnet format lfhub.slnx --verify-no-changes --no-restore
+        run: dotnet format whitespace lfhub.slnx --verify-no-changes --no-restore # Fork: whitespace only
 
       - name: Test
         env:
@@ -109,10 +115,8 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build-and-push:
-    needs: [test, bump-version]
-    if: >-
-      !cancelled() && needs.test.result == 'success' && needs.bump-version.result != 'failure' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    # Fork: alongside the tests, not after them.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     concurrency:
       group: build-${{ github.workflow }}
@@ -121,8 +125,6 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.bump-version.outputs.sha || github.sha }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -148,8 +150,10 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64 # Fork: the Heroku dyno's only
           push: true
+          cache-from: type=gha # Fork: the toolchain and package layers carry over
+          cache-to: type=gha,mode=max
           build-args: |
             HUB_CHANNEL=${{ steps.image.outputs.channel }}
             SOURCE_REVISION=${{ steps.image.outputs.sha }}
