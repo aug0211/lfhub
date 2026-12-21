@@ -62,7 +62,11 @@ public sealed partial class PatientState
         var nodes = new List<(double Date, JsonNode? Node)>(existing.Count + manual.Count);
         foreach (var node in existing)
         {
-            var date = node?["date"] is JsonValue dv && dv.GetValueKind() == JsonValueKind.Number ? dv.GetValue<double>() : 0;
+            // The readings' dates were built as numbers, not parsed: read as they were made.
+            double date = node?["date"] is not JsonValue dv ? 0
+                : dv.TryGetValue<long>(out var ms) ? ms
+                : dv.TryGetValue<double>(out var value) ? value
+                : 0;
             nodes.Add((date, node));
         }
         foreach (var (mgdl, date) in manual)
