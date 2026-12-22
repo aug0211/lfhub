@@ -88,38 +88,55 @@ public class CalibrationOpportunityTests
     }
 
     [Fact]
-    public void Alarm_WaitsAQuarterHourByDefault_TitledAndWithTheValue()
+    public void Alarm_IsTitledAndHasTheValue()
     {
         var alarm = A(AlarmType.CalibrationOpportunity);
-        Assert.Equal(TimeSpan.FromMinutes(15), CalibrationOpportunityCondition.Quiet(alarm));
-        Assert.Equal(TimeSpan.FromMinutes(15), CalibrationOpportunityCondition.Quiet(A(AlarmType.CalibrationOpportunity, a => a.Threshold = null)));
         var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0);
         Assert.True(Fires(first, alarm));
         Assert.Equal("Good time to calibrate", first.Fire!.Title);
         Assert.Equal("Glucose has been steady at 110 mg/dL for 20 minutes and should stay steady. Take a finger stick and calibrate now.",
             first.Fire!.Body);
+    }
 
-        var soon = T0.AddMinutes(10);
-        Assert.Null(Eval([alarm], Data(soon, with: d => d with { Calibration = Steady(soon) }), soon, first.State.Handled().Checked(soon)).Fire);
-        var later = T0.AddMinutes(16);
-        Assert.True(Fires(Eval([alarm], Data(later, with: d => d with { Calibration = Steady(later) }), later,
-            first.State.Handled().Checked(later)), alarm));
+    /// At Most Every as LoopFollow uploads it, in hours, is the only wait: the hub adds none of its own.
+    [Theory]
+    [InlineData("0.25", 14, false)]
+    [InlineData("0.25", 16, true)]
+    [InlineData("1", 59, false)]
+    [InlineData("1", 61, true)]
+    [InlineData("12", 11 * 60, false)]
+    [InlineData("12", (12 * 60) + 1, true)]
+    public void Alarm_WaitsWhatLoopFollowsAtMostEverySays(string hours, int minutesLater, bool alertsAgain)
+    {
+        var alarm = Assert.Single(AlarmSettingsJson.Parse($$"""
+            {"version":"1","alarmConfiguration":{},"alarms":[{"id":"00000000-0000-0000-0000-0000000000c1","type":"Calibration Opportunity",
+            "name":"Calibration Opportunity","isEnabled":true,"threshold":{{hours}},"persistentMinutes":20,"snoozeDuration":0,
+            "activeOption":"always","playSoundOption":"never","repeatSoundOption":"never","soundFile":"Ending_Reached"}]}
+            """).Alarms);
+        var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0);
+        Assert.True(Fires(first, alarm));
 
-        // A longer wait, when the alarm asks for one, after an alert and after a calibration.
-        var seldom = A(AlarmType.CalibrationOpportunity, a => a.Threshold = 12);
-        var alerted = Eval([seldom], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0);
-        Assert.Null(Eval([seldom], Data(later, with: d => d with { Calibration = Steady(later) }), later,
-            alerted.State.Handled().Checked(later)).Fire);
+        var later = T0.AddMinutes(minutesLater);
+        var again = Eval([alarm], Data(later, with: d => d with { Calibration = Steady(later) }), later, first.State.Handled().Checked(later));
+        Assert.Equal(alertsAgain, again.Fire is not null);
+
+        // The same wait after a calibration, and none after a finger stick, which is no input at all.
+        var calibrated = Eval([alarm], Data(later, with: d => d with { Calibration = Steady(later) with { LastCalibration = T0 } }), later);
+        Assert.Equal(alertsAgain, calibrated.Fire is not null);
     }
 
     [Fact]
-    public void Alarm_WaitsAsLongAfterACalibration()
+    public void Alarm_FollowsAChangedAtMostEveryAtTheNextCheck()
     {
-        var alarm = A(AlarmType.CalibrationOpportunity);
-        AlarmEvaluation After(int minutes) =>
-            Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) with { LastCalibration = T0.AddMinutes(-minutes) } }), T0);
-        Assert.Null(After(10).Fire);
-        Assert.True(Fires(After(20), alarm));
+        var alarm = A(AlarmType.CalibrationOpportunity, a => a.ActiveOption = ActiveOption.Always);
+        Assert.Equal(12.0, alarm.Threshold);
+        var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0);
+        var later = T0.AddMinutes(20);
+        AlarmEvaluation Later() => Eval([alarm], Data(later, with: d => d with { Calibration = Steady(later) }), later,
+            first.State.Handled().Checked(later));
+        Assert.Null(Later().Fire);
+        alarm.Threshold = 0.25;
+        Assert.True(Fires(Later(), alarm));
     }
 
     [Fact]
@@ -136,7 +153,9 @@ public class CalibrationOpportunityTests
         var fired = Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0).State;
         Assert.Equal("good time: alerted", Status(alarm, Steady(T0), fired));
         var soon = T0.AddMinutes(5);
-        Assert.Equal("good time: alerted in the last 15 min", Status(alarm, Steady(soon), fired, at: soon));
+        Assert.Equal("good time, no alert: it alerted recently (At Most Every 12 h)", Status(alarm, Steady(soon), fired, at: soon));
+        Assert.Equal("good time, no alert: calibrated recently (At Most Every 0.25 h)",
+            Status(A(AlarmType.CalibrationOpportunity, a => a.Threshold = 0.25), Steady(T0) with { LastCalibration = T0.AddMinutes(-5) }));
         Assert.Equal("good time, no alert: another alarm came first", Status(alarm, Steady(T0)));
         Assert.Equal("good time, no alert: the alarm is snoozed",
             Status(A(AlarmType.CalibrationOpportunity, a => a.SnoozedUntil = T0.AddMinutes(5)), Steady(T0)));

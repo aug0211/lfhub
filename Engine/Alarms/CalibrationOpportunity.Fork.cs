@@ -301,14 +301,15 @@ public static class CalibrationOpportunity
 /// <summary>
 /// Fork: Calibration Opportunity: fires once glucose has been steady for the alarm's
 /// <c>PersistentMinutes</c> (20 by default) with nothing in the way (<see cref="CalibrationOpportunity"/>),
-/// at most once every <c>Threshold</c> hours (a quarter of one by default, the time the G7 takes with a
-/// calibration), and not within that long of a calibration.
+/// at most once every <c>Threshold</c> hours, and not within that long of a calibration. That is the
+/// alarm's At Most Every in LoopFollow, read at each check; the hub adds no wait of its own.
 /// </summary>
 internal sealed class CalibrationOpportunityCondition : IAlarmCondition
 {
     public const string FiredTitle = "Good time to calibrate";
     public const int DefaultSteadyMinutes = 20;
-    public const double DefaultQuietHours = 0.25;
+    /// <summary>What At Most Every shows for an alarm without a value; LoopFollow always uploads one.</summary>
+    public const double DefaultQuietHours = 12;
 
     public AlarmType Type => AlarmType.CalibrationOpportunity;
 
@@ -330,17 +331,22 @@ internal sealed class CalibrationOpportunityCondition : IAlarmCondition
 
     /// <summary>
     /// What the alarm made of the check just done, for the log: what is in the way, or for a good time
-    /// whether it alerted and, if not, what held it back. <paramref name="state"/> is the state after it.
+    /// whether it alerted and, if not, what held it back, naming At Most Every when that did.
+    /// <paramref name="state"/> is the state after it.
     /// </summary>
     public static string Status(Alarm alarm, AlarmData data, AlarmConfiguration config, AlarmState state, DateTime now,
         TimeZoneInfo timeZone)
     {
         if (data.Calibration is not { } inputs) return "not checked: no treatments";
         var quiet = Quiet(alarm);
-        var result = CalibrationOpportunity.Evaluate(inputs, now, SteadyMinutes(alarm), quiet);
+        var result = CalibrationOpportunity.Evaluate(inputs, now, SteadyMinutes(alarm), TimeSpan.Zero);
         if (!result.IsOpportunity) return "not now: " + string.Join(", ", result.Blockers);
+        if (state.LastCalibrationOpportunityNotified == now) return "good time: alerted";
+        var every = $"(At Most Every {quiet.TotalHours.ToString("0.##", CultureInfo.InvariantCulture)} h)";
         if (state.LastCalibrationOpportunityNotified is { } last && now - last < quiet)
-            return last == now ? "good time: alerted" : $"good time: alerted in the last {quiet.TotalMinutes.ToString("0", CultureInfo.InvariantCulture)} min";
+            return $"good time, no alert: it alerted recently {every}";
+        if (inputs.LastCalibration is { } calibrated && now - calibrated < quiet)
+            return $"good time, no alert: calibrated recently {every}";
         var isNight = config.IsNight(TimeZoneInfo.ConvertTimeFromUtc(now, timeZone).TimeOfDay);
         var held = config.SnoozeUntil is { } all && all > now ? "Snooze All is on"
             : alarm.SnoozedUntil is { } until && until > now ? "the alarm is snoozed"
