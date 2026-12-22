@@ -25,7 +25,7 @@ public sealed record CalibrationInputs
     public required IReadOnlyList<CarbSample> Carbs { get; init; }
     /// <summary>The overrides and temp targets running now, as "Override “Soccer”".</summary>
     public required IReadOnlyList<(string Kind, string Name)> Presets { get; init; }
-    /// <summary>A Nightscout "Exercise" treatment is running now.</summary>
+    /// <summary>A Nightscout "Exercise" treatment is running now, other than an override Trio uploaded as one.</summary>
     public bool ExerciseTreatment { get; init; }
     public DateTime? SensorStart { get; init; }
     /// <summary>The profile's ISF now, mg/dL per U.</summary>
@@ -301,13 +301,14 @@ public static class CalibrationOpportunity
 /// <summary>
 /// Fork: Calibration Opportunity: fires once glucose has been steady for the alarm's
 /// <c>PersistentMinutes</c> (20 by default) with nothing in the way (<see cref="CalibrationOpportunity"/>),
-/// at most once every <c>Threshold</c> hours (12 by default), and not within that long of a calibration.
+/// at most once every <c>Threshold</c> hours (a quarter of one by default, the time the G7 takes with a
+/// calibration), and not within that long of a calibration.
 /// </summary>
 internal sealed class CalibrationOpportunityCondition : IAlarmCondition
 {
     public const string FiredTitle = "Good time to calibrate";
     public const int DefaultSteadyMinutes = 20;
-    public const double DefaultQuietHours = 12;
+    public const double DefaultQuietHours = 0.25;
 
     public AlarmType Type => AlarmType.CalibrationOpportunity;
 
@@ -325,6 +326,28 @@ internal sealed class CalibrationOpportunityCondition : IAlarmCondition
         state.LastCalibrationOpportunityNotified = now;
         title = FiredTitle;
         return true;
+    }
+
+    /// <summary>
+    /// What the alarm made of the check just done, for the log: what is in the way, or for a good time
+    /// whether it alerted and, if not, what held it back. <paramref name="state"/> is the state after it.
+    /// </summary>
+    public static string Status(Alarm alarm, AlarmData data, AlarmConfiguration config, AlarmState state, DateTime now,
+        TimeZoneInfo timeZone)
+    {
+        if (data.Calibration is not { } inputs) return "not checked: no treatments";
+        var quiet = Quiet(alarm);
+        var result = CalibrationOpportunity.Evaluate(inputs, now, SteadyMinutes(alarm), quiet);
+        if (!result.IsOpportunity) return "not now: " + string.Join(", ", result.Blockers);
+        if (state.LastCalibrationOpportunityNotified is { } last && now - last < quiet)
+            return last == now ? "good time: alerted" : $"good time: alerted in the last {quiet.TotalMinutes.ToString("0", CultureInfo.InvariantCulture)} min";
+        var isNight = config.IsNight(TimeZoneInfo.ConvertTimeFromUtc(now, timeZone).TimeOfDay);
+        var held = config.SnoozeUntil is { } all && all > now ? "Snooze All is on"
+            : alarm.SnoozedUntil is { } until && until > now ? "the alarm is snoozed"
+            : alarm.ActiveOption == ActiveOption.Day && isNight ? "the alarm is off at night"
+            : alarm.ActiveOption == ActiveOption.Night && !isNight ? "the alarm is off by day"
+            : "another alarm came first";
+        return "good time, no alert: " + held;
     }
 
     /// <summary>The alert's text: the steady value and what to do.</summary>

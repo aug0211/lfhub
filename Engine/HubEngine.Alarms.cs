@@ -181,6 +181,7 @@ public sealed partial class HubEngine
                 settings.Mmol, new AlarmTextContext(state.LatestDirection, cgmState), AlertPerReading);
             alarmState = evaluation.State;
             disable = evaluation.DisableAlarms;
+            LogCalibration(device.Id, evaluated, config, data, alarmState, now, settings.TimeZone); // Fork
 
             if (evaluation.StoppedAlarmId is { } stopped && active?.AlarmId == stopped)
                 active = active with { ConditionCleared = true };

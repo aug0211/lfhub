@@ -4,7 +4,10 @@ internal sealed partial class TreatmentsState
 {
     /// <summary>Fork: the treatments the Calibration Opportunity alarm reads.</summary>
     /// <param name="Carbs">Carbs eaten, without fat/protein equivalents.</param>
-    /// <param name="ExerciseTreatment">A Nightscout "Exercise" treatment is running.</param>
+    /// <param name="ExerciseTreatment">
+    /// A Nightscout "Exercise" treatment is running. Trio uploads every override as one ("Post Low",
+    /// "High FPU"), so an override of Trio's is not: the check goes by its name, as a preset.
+    /// </param>
     /// <param name="TempTargetReason">The running temp target's reason ("" without one); null with none running.</param>
     public sealed record CalibrationView(IReadOnlyList<CarbSample> Carbs, bool ExerciseTreatment, string? TempTargetReason);
 
@@ -25,7 +28,7 @@ internal sealed partial class TreatmentsState
                     if (at >= now - 3 * 3600 && Swift.Dbl(e, "carbs") is > 0 and var grams && !IsFatProteinEquivalent(e))
                         carbs.Add(new CarbSample(grams, Swift.FromUnix(at)));
                     break;
-                case "Exercise":
+                case "Exercise" when Swift.Str(e, "enteredBy") is not ("Trio" or "iAPS"):
                     var minutes = Swift.Dbl(e, "duration") ?? 0;
                     if (now >= at && now < at + minutes * 60) exercise = true;
                     break;
