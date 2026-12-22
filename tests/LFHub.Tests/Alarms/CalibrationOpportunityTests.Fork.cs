@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using LFHub.Engine;
 using LFHub.Engine.Alarms;
@@ -108,11 +109,12 @@ public class CalibrationOpportunityTests
     [InlineData("12", (12 * 60) + 1, true)]
     public void Alarm_WaitsWhatLoopFollowsAtMostEverySays(string hours, int minutesLater, bool alertsAgain)
     {
-        var alarm = Assert.Single(AlarmSettingsJson.Parse($$"""
-            {"version":"1","alarmConfiguration":{},"alarms":[{"id":"00000000-0000-0000-0000-0000000000c1","type":"Calibration Opportunity",
+        using var uploaded = JsonDocument.Parse($$"""
+            {"id":"00000000-0000-0000-0000-0000000000c1","type":"Calibration Opportunity",
             "name":"Calibration Opportunity","isEnabled":true,"threshold":{{hours}},"persistentMinutes":20,"snoozeDuration":0,
-            "activeOption":"always","playSoundOption":"never","repeatSoundOption":"never","soundFile":"Ending_Reached"}]}
-            """).Alarms);
+            "activeOption":"always","playSoundOption":"never","repeatSoundOption":"never","soundFile":"Ending_Reached"}
+            """);
+        var alarm = AlarmSettingsJson.ParseAlarm(uploaded.RootElement);
         var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0);
         Assert.True(Fires(first, alarm));
 
@@ -120,7 +122,7 @@ public class CalibrationOpportunityTests
         var again = Eval([alarm], Data(later, with: d => d with { Calibration = Steady(later) }), later, first.State.Handled().Checked(later));
         Assert.Equal(alertsAgain, again.Fire is not null);
 
-        // The same wait after a calibration, and none after a finger stick, which is no input at all.
+        // The same wait after a calibration.
         var calibrated = Eval([alarm], Data(later, with: d => d with { Calibration = Steady(later) with { LastCalibration = T0 } }), later);
         Assert.Equal(alertsAgain, calibrated.Fire is not null);
     }
@@ -171,14 +173,10 @@ public class CalibrationOpportunityTests
     public void ExerciseTreatments_CountUnlessTrioUploadedThemForAnOverride(string enteredBy, string notes, bool counts)
     {
         var treatments = new TreatmentsState();
-        treatments.Apply(new JsonArray(new JsonObject
-        {
-            ["eventType"] = "Exercise",
-            ["enteredBy"] = enteredBy,
-            ["notes"] = notes,
-            ["duration"] = 60,
-            ["created_at"] = T0.AddMinutes(-20).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-        }), T0, false);
+        var at = T0.AddMinutes(-20).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+        treatments.Apply(JsonNode.Parse($$"""
+            [{"eventType":"Exercise","enteredBy":"{{enteredBy}}","notes":"{{notes}}","duration":60,"created_at":"{{at}}"}]
+            """), T0, false);
         Assert.Equal(counts, treatments.CalibrationTreatments(T0)!.ExerciseTreatment);
     }
 
