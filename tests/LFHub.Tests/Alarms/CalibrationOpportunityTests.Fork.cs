@@ -38,12 +38,17 @@ public class CalibrationOpportunityTests
     };
 
     private static IReadOnlyList<string> Blockers(CalibrationInputs inputs, int steadyMinutes = 20) =>
-        CalibrationOpportunity.Evaluate(inputs, T0, steadyMinutes, TimeSpan.FromHours(12)).Blockers;
+        CalibrationOpportunity.Evaluate(inputs, T0, steadyMinutes).Blockers;
+
+    /// The patient's check, as AlarmData hands it to each device's alarm.
+    private static CalibrationCheck Check(CalibrationInputs inputs, DateTime at) => new(inputs, at);
+
+    private static CalibrationCheck Good(DateTime at) => Check(Steady(at), at);
 
     [Fact]
     public void SteadyGlucose_IsAnOpportunity()
     {
-        var result = CalibrationOpportunity.Evaluate(Steady(T0), T0, 20, TimeSpan.FromHours(12));
+        var result = CalibrationOpportunity.Evaluate(Steady(T0), T0, 20);
         Assert.True(result.IsOpportunity);
         Assert.Equal(110.0, result.Glucose);
     }
@@ -80,19 +85,34 @@ public class CalibrationOpportunityTests
         Assert.Contains("carbs eaten recently", Blockers(steady with { Carbs = [new CarbSample(6, T0.AddMinutes(-12))] }));
         Assert.Contains("carbs eaten recently", Blockers(steady with { Carbs = [new CarbSample(30, T0.AddMinutes(-60))] }));
         Assert.Empty(Blockers(steady with { Carbs = [new CarbSample(10, T0.AddMinutes(-60)), new CarbSample(60, T0.AddMinutes(-100))] }));
-        Assert.Contains("exercise", Blockers(steady with { Presets = [("Override", "Soccer practice")] }));
+        Assert.Contains("exercise", Blockers(steady with { Presets = [new("Override", "Soccer practice", T0.AddHours(-3))] }));
         Assert.Contains("exercise", Blockers(steady with { ExerciseTreatment = true }));
-        Assert.Empty(Blockers(steady with { Presets = [("Temp target", "Sick day")] }));
         Assert.Contains("new sensor", Blockers(steady with { SensorStart = T0.AddHours(-9) }));
-        Assert.Contains("calibrated recently", Blockers(steady with { LastCalibration = T0.AddHours(-2) }));
-        Assert.Empty(Blockers(steady with { LastCalibration = T0.AddHours(-13) }));
+        // A recent calibration is no part of the check: each device waits its own At Most Every after one.
+        Assert.Empty(Blockers(steady with { LastCalibration = T0.AddMinutes(-5) }));
+    }
+
+    /// Less insulin after sugar ("Post Low") moves glucose all its short time; a need on for hours has settled.
+    [Theory]
+    [InlineData("Override", "🍭 Post Low", 15, true)]
+    [InlineData("Override", "🍭 Post Low", 50, true)]
+    [InlineData("Override", "Stuck High", 116, true)]
+    [InlineData("Override", "Stuck High", 121, false)]
+    [InlineData("Override", "Low Need", 220, false)]
+    [InlineData("Temp target", "Sick day", 10, true)]
+    [InlineData("Temp target", "Sick day", 125, false)]
+    public void OverridesAndTempTargets_BlockForTheirFirstTwoHours(string kind, string name, int minutes, bool blocks)
+    {
+        var blockers = Blockers(Steady(T0) with { Presets = [new(kind, name, T0.AddMinutes(-minutes))] });
+        string[] expected = blocks ? [kind.ToLowerInvariant() + " in its first 2 hours"] : [];
+        Assert.Equal(expected, blockers);
     }
 
     [Fact]
     public void Alarm_IsTitledAndHasTheValue()
     {
         var alarm = A(AlarmType.CalibrationOpportunity);
-        var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0);
+        var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Good(T0) }), T0);
         Assert.True(Fires(first, alarm));
         Assert.Equal("Good time to calibrate", first.Fire!.Title);
         Assert.Equal("Glucose has been steady at 110 mg/dL for 20 minutes and should stay steady. Take a finger stick and calibrate now.",
@@ -115,15 +135,15 @@ public class CalibrationOpportunityTests
             "activeOption":"always","playSoundOption":"never","repeatSoundOption":"never","soundFile":"Ending_Reached"}
             """);
         var alarm = AlarmSettingsJson.ParseAlarm(uploaded.RootElement);
-        var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0);
+        var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Good(T0) }), T0);
         Assert.True(Fires(first, alarm));
 
         var later = T0.AddMinutes(minutesLater);
-        var again = Eval([alarm], Data(later, with: d => d with { Calibration = Steady(later) }), later, first.State.Handled().Checked(later));
+        var again = Eval([alarm], Data(later, with: d => d with { Calibration = Good(later) }), later, first.State.Handled().Checked(later));
         Assert.Equal(alertsAgain, again.Fire is not null);
 
         // The same wait after a calibration.
-        var calibrated = Eval([alarm], Data(later, with: d => d with { Calibration = Steady(later) with { LastCalibration = T0 } }), later);
+        var calibrated = Eval([alarm], Data(later, with: d => d with { Calibration = Check(Steady(later) with { LastCalibration = T0 }, later) }), later);
         Assert.Equal(alertsAgain, calibrated.Fire is not null);
     }
 
@@ -132,9 +152,9 @@ public class CalibrationOpportunityTests
     {
         var alarm = A(AlarmType.CalibrationOpportunity, a => a.ActiveOption = ActiveOption.Always);
         Assert.Equal(12.0, alarm.Threshold);
-        var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0);
+        var first = Eval([alarm], Data(T0, with: d => d with { Calibration = Good(T0) }), T0);
         var later = T0.AddMinutes(20);
-        AlarmEvaluation Later() => Eval([alarm], Data(later, with: d => d with { Calibration = Steady(later) }), later,
+        AlarmEvaluation Later() => Eval([alarm], Data(later, with: d => d with { Calibration = Good(later) }), later,
             first.State.Handled().Checked(later));
         Assert.Null(Later().Fire);
         alarm.Threshold = 0.25;
@@ -142,28 +162,23 @@ public class CalibrationOpportunityTests
     }
 
     [Fact]
-    public void Status_SaysWhatIsInTheWay_OrWhatHeldAnAlertBack()
+    public void Delivery_SaysAlertedOrWhatHeldItBackOnThisDevice()
     {
         var alarm = A(AlarmType.CalibrationOpportunity);
-        string Status(Alarm a, CalibrationInputs? inputs, AlarmState? state = null, AlarmConfiguration? cfg = null, DateTime? at = null) =>
-            CalibrationOpportunityCondition.Status(a, Data(at ?? T0, with: d => d with { Calibration = inputs }), cfg ?? Cfg(),
-                state ?? new AlarmState(), at ?? T0, Utc);
+        string Delivery(Alarm a, CalibrationCheck check, AlarmState? state = null, AlarmConfiguration? cfg = null) =>
+            CalibrationOpportunityCondition.Delivery(a, check, cfg ?? Cfg(), state ?? new AlarmState(), check.At, Utc);
 
-        Assert.Equal("not checked: no treatments", Status(alarm, null));
-        Assert.Equal("not now: carbs eaten recently, new sensor",
-            Status(alarm, Steady(T0) with { Carbs = [new CarbSample(20, T0.AddMinutes(-30))], SensorStart = T0.AddHours(-3) }));
-        var fired = Eval([alarm], Data(T0, with: d => d with { Calibration = Steady(T0) }), T0).State;
-        Assert.Equal("good time: alerted", Status(alarm, Steady(T0), fired));
-        var soon = T0.AddMinutes(5);
-        Assert.Equal("good time, no alert: it alerted recently (At Most Every 12 h)", Status(alarm, Steady(soon), fired, at: soon));
-        Assert.Equal("good time, no alert: calibrated recently (At Most Every 0.25 h)",
-            Status(A(AlarmType.CalibrationOpportunity, a => a.Threshold = 0.25), Steady(T0) with { LastCalibration = T0.AddMinutes(-5) }));
-        Assert.Equal("good time, no alert: another alarm came first", Status(alarm, Steady(T0)));
-        Assert.Equal("good time, no alert: the alarm is snoozed",
-            Status(A(AlarmType.CalibrationOpportunity, a => a.SnoozedUntil = T0.AddMinutes(5)), Steady(T0)));
-        Assert.Equal("good time, no alert: Snooze All is on", Status(alarm, Steady(T0), cfg: new AlarmConfiguration { SnoozeUntil = T0.AddHours(1) }));
-        var night = T0.Date.AddHours(23);
-        Assert.Equal("good time, no alert: the alarm is off at night", Status(alarm, Steady(night), at: night));
+        var fired = Eval([alarm], Data(T0, with: d => d with { Calibration = Good(T0) }), T0).State;
+        Assert.Equal("alerted", Delivery(alarm, Good(T0), fired));
+        Assert.Equal("no alert, it alerted recently (At Most Every 12 h)", Delivery(alarm, Good(T0.AddMinutes(5)), fired));
+        Assert.Equal("no alert, calibrated recently (At Most Every 15 min)",
+            Delivery(A(AlarmType.CalibrationOpportunity, a => a.Threshold = 0.25), Check(Steady(T0) with { LastCalibration = T0.AddMinutes(-5) }, T0)));
+        Assert.Equal("no alert, another alarm came first", Delivery(alarm, Good(T0)));
+        Assert.Equal("no alert, the alarm is snoozed",
+            Delivery(A(AlarmType.CalibrationOpportunity, a => a.SnoozedUntil = T0.AddMinutes(5)), Good(T0)));
+        Assert.Equal("no alert, Snooze All is on", Delivery(alarm, Good(T0), cfg: new AlarmConfiguration { SnoozeUntil = T0.AddHours(1) }));
+        Assert.Equal("no alert, the alarm is off at night", Delivery(alarm, Good(T0.Date.AddHours(23))));
+        Assert.Equal("1 h 30 min", CalibrationOpportunityCondition.Length(TimeSpan.FromHours(1.5)));
     }
 
     [Theory]
@@ -181,13 +196,38 @@ public class CalibrationOpportunityTests
     }
 
     [Fact]
+    public void RunningPresets_CarryWhenTheyBegan()
+    {
+        static string At(int minutesAgo) =>
+            T0.AddMinutes(-minutesAgo).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+        static IReadOnlyList<CalibrationPreset> Presets(params string[] entries)
+        {
+            var treatments = new TreatmentsState();
+            treatments.Apply(JsonNode.Parse("[" + string.Join(",", entries) + "]"), T0, false);
+            return treatments.CalibrationTreatments(T0)!.Presets;
+        }
+        static string Override(string name, int minutesAgo, int duration) =>
+            $$"""{"eventType":"Exercise","enteredBy":"Trio","notes":"{{name}}","duration":{{duration}},"created_at":"{{At(minutesAgo)}}"}""";
+        static string Target(int minutesAgo, int duration) =>
+            $$"""{"eventType":"Temporary Target","enteredBy":"Trio","reason":"Sick day","targetTop":130,"targetBottom":130,"duration":{{duration}},"created_at":"{{At(minutesAgo)}}"}""";
+
+        Assert.Equal([new CalibrationPreset("Override", "Low Need", T0.AddMinutes(-200))], Presets(Override("Low Need", 200, 43200)));
+        // The newest replaced the one before it, also once it is over.
+        Assert.Equal([new CalibrationPreset("Override", "Post Low", T0.AddMinutes(-20))],
+            Presets(Override("Post Low", 20, 50), Override("Low Need", 200, 43200)));
+        Assert.Empty(Presets(Override("Post Low", 60, 50), Override("Low Need", 200, 43200)));
+        Assert.Equal([new CalibrationPreset("Temp target", "Sick day", T0.AddMinutes(-30))], Presets(Target(30, 60)));
+        Assert.Empty(Presets(Target(5, 0), Target(30, 60)));
+    }
+
+    [Fact]
     public void Alarm_IsQuietByNightAndWithoutItsData()
     {
         var alarm = A(AlarmType.CalibrationOpportunity);
         Assert.Equal(ActiveOption.Day, alarm.ActiveOption);
         Assert.Equal(PlaySoundOption.Never, alarm.PlaySoundOption);
         var night = T0.Date.AddHours(23);
-        Assert.Null(Eval([alarm], Data(night, with: d => d with { Calibration = Steady(night) }), night).Fire);
+        Assert.Null(Eval([alarm], Data(night, with: d => d with { Calibration = Good(night) }), night).Fire);
         Assert.Null(Eval([alarm], Data(T0), T0).Fire);
     }
 

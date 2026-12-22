@@ -165,7 +165,6 @@ public sealed partial class HubEngine
         AlarmEvaluation? evaluation = null;
         IReadOnlyList<Guid> disable = [];
         AlarmData? alarmData = null; // Fork: kept for RepeatForNewReading.
-        state.NoteCalibration(device.ClientSettings); // Fork: the Calibration Opportunity alarm waits after one
         if (state.BuildAlarmData(settings, now) is { } data)
         {
             alarmData = data; // Fork
@@ -181,7 +180,7 @@ public sealed partial class HubEngine
                 settings.Mmol, new AlarmTextContext(state.LatestDirection, cgmState), AlertPerReading);
             alarmState = evaluation.State;
             disable = evaluation.DisableAlarms;
-            LogCalibration(device.Id, evaluated, config, data, alarmState, now, settings.TimeZone); // Fork
+            LogCalibration(device, evaluated, config, data, alarmState, now, settings.TimeZone); // Fork
 
             if (evaluation.StoppedAlarmId is { } stopped && active?.AlarmId == stopped)
                 active = active with { ConditionCleared = true };

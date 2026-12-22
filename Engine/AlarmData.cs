@@ -41,8 +41,8 @@ public sealed record AlarmData
     public required IReadOnlyList<BatterySample> BatteryHistory { get; init; }
     public required IReadOnlyList<CarbSample> RecentCarbs { get; init; }
     public double? DbSizePercentage { get; init; }
-    /// <summary>Fork: what the Calibration Opportunity alarm reads; null without data for it.</summary>
-    public LFHub.Engine.Alarms.CalibrationInputs? Calibration { get; init; }
+    /// <summary>Fork: the check the Calibration Opportunity alarm reads, one for all the patient's devices; null without data for it.</summary>
+    public LFHub.Engine.Alarms.CalibrationCheck? Calibration { get; init; }
     /// <summary>
     /// Fork: Trio smooths glucose: its latest devicestatus says so, or recent readings are smoothed. With
     /// it on and the newest reading's raw value unknown, the Urgent Low rule raises its limit.

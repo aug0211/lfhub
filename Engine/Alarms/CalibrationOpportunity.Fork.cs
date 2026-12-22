@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using LFHub.Engine.State;
 
@@ -13,6 +14,9 @@ public sealed record CalibrationReading(DateTime At, double Mgdl);
 /// </summary>
 public sealed record CalibrationLoop(DateTime At, double? Activity, double? Isf, string? ForecastName, IReadOnlyList<double> Forecast);
 
+/// <summary>Fork: an override or temp target running now ("Override" or "Temp target"), and when it began.</summary>
+public sealed record CalibrationPreset(string Kind, string Name, DateTime Start);
+
 /// <summary>Fork: what the calibration-opportunity alarm reads, times in UTC.</summary>
 public sealed record CalibrationInputs
 {
@@ -23,8 +27,7 @@ public sealed record CalibrationInputs
     public CalibrationLoop? Loop { get; init; }
     /// <summary>Carbs eaten, without fat/protein equivalents.</summary>
     public required IReadOnlyList<CarbSample> Carbs { get; init; }
-    /// <summary>The overrides and temp targets running now, as "Override “Soccer”".</summary>
-    public required IReadOnlyList<(string Kind, string Name)> Presets { get; init; }
+    public required IReadOnlyList<CalibrationPreset> Presets { get; init; }
     /// <summary>A Nightscout "Exercise" treatment is running now, other than an override Trio uploaded as one.</summary>
     public bool ExerciseTreatment { get; init; }
     public DateTime? SensorStart { get; init; }
@@ -32,9 +35,26 @@ public sealed record CalibrationInputs
     public double? ProfileIsf { get; init; }
     /// <summary>
     /// When the latest calibration sent from LoopFollow was measured, from any of the patient's phones.
-    /// A finger stick taken only to check does not count.
+    /// A finger stick taken only to check does not count. No part of the check: each device waits its
+    /// own At Most Every after it.
     /// </summary>
     public DateTime? LastCalibration { get; init; }
+}
+
+/// <summary>
+/// Fork: one check of whether now is a good time to calibrate, shared by all of a patient's devices.
+/// It runs once for each Steady For the devices ask about, whatever their number; when each of them
+/// alerts is its own matter (<see cref="CalibrationOpportunityCondition"/>).
+/// </summary>
+public sealed class CalibrationCheck(CalibrationInputs inputs, DateTime at)
+{
+    private readonly ConcurrentDictionary<int, CalibrationOpportunity.Result> _results = new();
+
+    public CalibrationInputs Inputs { get; } = inputs;
+    public DateTime At { get; } = at;
+
+    public CalibrationOpportunity.Result SteadyFor(int minutes) =>
+        _results.GetOrAdd(minutes, m => CalibrationOpportunity.Evaluate(Inputs, At, m));
 }
 
 /// <summary>
@@ -55,6 +75,11 @@ public static class CalibrationOpportunity
     public const double Low = 70;
     public const double High = 250;
     public static readonly TimeSpan NewSensor = TimeSpan.FromHours(24);
+    /// <summary>
+    /// How long an override or temp target must have run. A short one ("Post Low": less insulin after
+    /// sugar) moves glucose for all of its time; one on for hours ("Low Need") has settled.
+    /// </summary>
+    public static readonly TimeSpan NewPreset = TimeSpan.FromHours(2);
     public static readonly TimeSpan ReadingMaxAge = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan MaxGap = TimeSpan.FromMinutes(10);
     public const double MmolToMgdl = 18.0182;
@@ -67,10 +92,10 @@ public static class CalibrationOpportunity
     /// 15 minutes; a flat trend arrow; no change of 10 mg/dL between readings 5 minutes apart and fewer
     /// than two reversals of 5 mg/dL, over those minutes and the 30 before; a loop at most 15 minutes
     /// old, with insulin pulling glucose down at under 1 mg/dL per minute and its forecast moving less
-    /// than 15 mg/dL in 30 minutes; no carbs in 45 minutes, nor 15 g or more in 90; no exercise preset;
-    /// a sensor past its first 24 hours; and no calibration in <paramref name="quiet"/>.
+    /// than 15 mg/dL in 30 minutes; no carbs in 45 minutes, nor 15 g or more in 90; no exercise; no
+    /// override or temp target in its first 2 hours; and a sensor past its first 24 hours.
     /// </summary>
-    public static Result Evaluate(CalibrationInputs inputs, DateTime now, int steadyMinutes, TimeSpan quiet)
+    public static Result Evaluate(CalibrationInputs inputs, DateTime now, int steadyMinutes)
     {
         var blockers = new List<string>();
         var readings = inputs.Readings.Where(r => r.At <= now.AddMinutes(1)).ToList();
@@ -146,10 +171,10 @@ public static class CalibrationOpportunity
         }
 
         if (inputs.ExerciseTreatment || inputs.Presets.Any(p => IsExercise(p.Name))) blockers.Add("exercise");
+        foreach (var preset in inputs.Presets.Where(p => !IsExercise(p.Name) && now - p.Start < NewPreset))
+            blockers.Add($"{preset.Kind.ToLowerInvariant()} in its first 2 hours");
 
         if (inputs.SensorStart is { } start && now >= start && now - start < NewSensor) blockers.Add("new sensor");
-
-        if (inputs.LastCalibration is { } calibrated && now - calibrated < quiet) blockers.Add("calibrated recently");
 
         var distinct = blockers.Distinct().ToList();
         return new Result(distinct.Count == 0, latest.Mgdl, distinct);
@@ -300,9 +325,10 @@ public static class CalibrationOpportunity
 
 /// <summary>
 /// Fork: Calibration Opportunity: fires once glucose has been steady for the alarm's
-/// <c>PersistentMinutes</c> (20 by default) with nothing in the way (<see cref="CalibrationOpportunity"/>),
-/// at most once every <c>Threshold</c> hours, and not within that long of a calibration. That is the
-/// alarm's At Most Every in LoopFollow, read at each check; the hub adds no wait of its own.
+/// <c>PersistentMinutes</c> (20 by default) with nothing in the way, by the patient's shared
+/// <see cref="CalibrationCheck"/>. What follows is each device's own: at most one alert every
+/// <c>Threshold</c> hours, and none within that long of a calibration from any phone. That is the
+/// device's At Most Every in LoopFollow, read at each check; the hub adds no wait of its own.
 /// </summary>
 internal sealed class CalibrationOpportunityCondition : IAlarmCondition
 {
@@ -320,45 +346,49 @@ internal sealed class CalibrationOpportunityCondition : IAlarmCondition
     public bool Evaluate(Alarm alarm, AlarmData data, DateTime now, AlarmState state, out string? title)
     {
         title = null;
-        if (data.Calibration is not { } inputs) return false;
-        var quiet = Quiet(alarm);
-        if (state.LastCalibrationOpportunityNotified is { } last && now - last < quiet) return false;
-        if (!CalibrationOpportunity.Evaluate(inputs, now, SteadyMinutes(alarm), quiet).IsOpportunity) return false;
+        if (data.Calibration is not { } check || Waiting(alarm, check, now, state) is not null) return false;
+        if (!check.SteadyFor(SteadyMinutes(alarm)).IsOpportunity) return false;
         state.LastCalibrationOpportunityNotified = now;
         title = FiredTitle;
         return true;
     }
 
-    /// <summary>
-    /// What the alarm made of the check just done, for the log: what is in the way, or for a good time
-    /// whether it alerted and, if not, what held it back, naming At Most Every when that did.
-    /// <paramref name="state"/> is the state after it.
-    /// </summary>
-    public static string Status(Alarm alarm, AlarmData data, AlarmConfiguration config, AlarmState state, DateTime now,
-        TimeZoneInfo timeZone)
+    /// <summary>What the device's At Most Every is waiting after, an alert or a calibration; null when it is not.</summary>
+    private static string? Waiting(Alarm alarm, CalibrationCheck check, DateTime now, AlarmState state)
     {
-        if (data.Calibration is not { } inputs) return "not checked: no treatments";
         var quiet = Quiet(alarm);
-        var result = CalibrationOpportunity.Evaluate(inputs, now, SteadyMinutes(alarm), TimeSpan.Zero);
-        if (!result.IsOpportunity) return "not now: " + string.Join(", ", result.Blockers);
-        if (state.LastCalibrationOpportunityNotified == now) return "good time: alerted";
-        var every = $"(At Most Every {quiet.TotalHours.ToString("0.##", CultureInfo.InvariantCulture)} h)";
-        if (state.LastCalibrationOpportunityNotified is { } last && now - last < quiet)
-            return $"good time, no alert: it alerted recently {every}";
-        if (inputs.LastCalibration is { } calibrated && now - calibrated < quiet)
-            return $"good time, no alert: calibrated recently {every}";
+        if (state.LastCalibrationOpportunityNotified is { } last && now - last < quiet) return "it alerted recently";
+        return check.Inputs.LastCalibration is { } calibrated && now - calibrated < quiet ? "calibrated recently" : null;
+    }
+
+    /// <summary>
+    /// What a good time came to on this device, for the log: an alert, or what held it back.
+    /// <paramref name="state"/> is the state after the check.
+    /// </summary>
+    public static string Delivery(Alarm alarm, CalibrationCheck check, AlarmConfiguration config, AlarmState state,
+        DateTime now, TimeZoneInfo timeZone)
+    {
+        if (state.LastCalibrationOpportunityNotified == now) return "alerted";
+        if (Waiting(alarm, check, now, state) is { } waiting) return $"no alert, {waiting} (At Most Every {Length(Quiet(alarm))})";
         var isNight = config.IsNight(TimeZoneInfo.ConvertTimeFromUtc(now, timeZone).TimeOfDay);
-        var held = config.SnoozeUntil is { } all && all > now ? "Snooze All is on"
+        return "no alert, " + (config.SnoozeUntil is { } all && all > now ? "Snooze All is on"
             : alarm.SnoozedUntil is { } until && until > now ? "the alarm is snoozed"
             : alarm.ActiveOption == ActiveOption.Day && isNight ? "the alarm is off at night"
             : alarm.ActiveOption == ActiveOption.Night && !isNight ? "the alarm is off by day"
-            : "another alarm came first";
-        return "good time, no alert: " + held;
+            : "another alarm came first");
+    }
+
+    /// <summary>"15 min", "1 h 30 min", "12 h", as LoopFollow's setting shows it.</summary>
+    internal static string Length(TimeSpan wait)
+    {
+        var minutes = (int)Math.Round(wait.TotalMinutes);
+        if (minutes < 60) return $"{minutes} min";
+        return minutes % 60 == 0 ? $"{minutes / 60} h" : $"{minutes / 60} h {minutes % 60} min";
     }
 
     /// <summary>The alert's text: the steady value and what to do.</summary>
     public static string? Body(Alarm alarm, AlarmData data, bool mmol) =>
-        data.Calibration?.Readings is { Count: > 0 } readings
+        data.Calibration?.Inputs.Readings is { Count: > 0 } readings
             ? CalibrationOpportunity.Body(readings[^1].Mgdl, SteadyMinutes(alarm), mmol)
             : null;
 }
