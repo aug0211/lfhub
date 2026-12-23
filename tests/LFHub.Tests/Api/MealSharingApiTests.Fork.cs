@@ -83,7 +83,7 @@ public sealed class MealSharingApiTests(PostgresFixture db) : IClassFixture<Post
     private Task<string> MealTokenAsync(string key) => TokenAsync("/v1/device/mealtoken", key);
 
     /// PUT /v1/device/meals with the token in its header.
-    private async Task<HttpStatusCode> ReportAsync(string? token, object lists)
+    private async Task<HttpStatusCode> ReportAsync(string? token, JsonObject lists)
     {
         using var request = new HttpRequestMessage(HttpMethod.Put, "/v1/device/meals");
         if (token is not null) request.Headers.Add(HubApi.MealTokenHeader, token);
@@ -92,7 +92,7 @@ public sealed class MealSharingApiTests(PostgresFixture db) : IClassFixture<Post
     }
 
     /// A device's three lists: the reminders it set, and the ids it hid and rings its alarm for.
-    private object Lists(string? set = null, string? hidden = null, string? alarm = null)
+    private JsonObject Lists(string? set = null, string? hidden = null, string? alarm = null)
     {
         var dueAt = (double)_time.GetUtcNow().AddMinutes(15).ToUnixTimeSeconds();
         var meals = new JsonArray();
