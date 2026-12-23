@@ -179,6 +179,37 @@ public sealed partial class ApnsClient
     }
 
     /// <summary>
+    /// Fork: a meal reminder the device rings its own alarm for is no longer active. `mutable-content`
+    /// routes it through the app's notification service extension, which takes the alarm off;
+    /// `lfMealEnded` names the reminder. It arrives as a passive notification, at priority 10 so it is
+    /// not held back, and is not delivered once the reminder would have rung anyway.
+    /// </summary>
+    public Task<PushResult> SendMealEndedAsync(ApnsConfig cfg, string mealId, string by, CancellationToken ct)
+    {
+        var payload = new JsonObject
+        {
+            ["aps"] = new JsonObject
+            {
+                ["alert"] = new JsonObject
+                {
+                    ["title"] = "Meal reminder ended",
+                    ["body"] = $"{by}\u2019s meal reminder is no longer active, so its alarm on this device is off.",
+                },
+                ["thread-id"] = "lfhub-meal",
+                ["interruption-level"] = "passive",
+                ["mutable-content"] = 1,
+            },
+            ["lfMealEnded"] = mealId,
+        };
+        var headers = new Dictionary<string, string>
+        {
+            ["apns-expiration"] = _time.GetUtcNow().AddHours(1).ToUnixTimeSeconds()
+                .ToString(CultureInfo.InvariantCulture),
+        };
+        return SendAsync(cfg, cfg.Token, cfg.BundleId, payload, "alert", "10", ct, headers);
+    }
+
+    /// <summary>
     /// Fork: the buttons on a Pager push's alert, as its category names them. A reply or a tapback about
     /// a page still open has the buttons of who gets it (<see cref="PagePush.OnOpenPage"/>).
     /// </summary>

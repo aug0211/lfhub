@@ -41,7 +41,13 @@ public static partial class HubInfo
     /// </summary>
     public const string QuickSnooze = "quickSnooze";
 
+    /// <summary>
+    /// Fork: a meal reminder set on one device shows on all of the patient's devices: the bundle's
+    /// "meals" part, GET /v1/meals, and PUT /v1/device/meals with the device's meal token.
+    /// </summary>
+    public const string Meals = "meals";
+
     [SuppressMessage("Performance", "CA1810:Initialize reference type static fields inline",
         Justification = "Adds the fork's features to the list in HubInfo.cs without changing its line.")]
-    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users, BundleChanges, Tapbacks, DeviceNames, QuickSnooze];
+    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users, BundleChanges, Tapbacks, DeviceNames, QuickSnooze, Meals];
 }

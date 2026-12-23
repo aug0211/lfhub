@@ -169,7 +169,13 @@ public sealed class MacClaimApiTests(PostgresFixture db) : IClassFixture<Postgre
                 clock24h = false,
                 dynamicBGColor = false,
             },
-            lfMealReminder = new { id = "meal-1", dueAt = 1_798_000_000.0, carbs = 30.0, bolus = 0.0 },
+            lfMealReminder = new
+            {
+                id = "meal-1",
+                dueAt = (double)_time.GetUtcNow().AddMinutes(15).ToUnixTimeSeconds(),
+                carbs = 30.0,
+                bolus = 0.0,
+            },
         })).EnsureSuccessStatusCode();
 
         // Unclaimed, the Mac has no card to take.
@@ -179,7 +185,7 @@ public sealed class MacClaimApiTests(PostgresFixture db) : IClassFixture<Postgre
         var card = await BodyAsync(await SendAsync(HttpMethod.Get, "/v1/device/card", mac.Key));
         Assert.True(card["cardColor"]!.GetValue<bool>());
         Assert.Equal("timeSinceReading", card["slots"]![1]!.GetValue<string>());
-        // With the meal reminder the phone's card counts down.
+        // With the meal reminder the phone set, which every device counts down.
         Assert.Equal("meal-1", card["meal"]!["id"]!.GetValue<string>());
 
         // A phone gets its own; one without a card, none.

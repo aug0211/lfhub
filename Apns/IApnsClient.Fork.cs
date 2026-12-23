@@ -20,6 +20,14 @@ public partial interface IApnsClient
     /// update (<see cref="PageKind.Update"/>) or a cancel goes quietly, in place of the page's alert.
     /// </summary>
     Task<PushResult> SendPageAsync(ApnsConfig cfg, PagePush page, bool critical, CancellationToken ct);
+
+    /// <summary>
+    /// Fork: to a device that rings its own alarm for a meal reminder another device set: the reminder
+    /// is no longer active (<c>HubEngine.ShareMealsAsync</c>), so the app's notification service
+    /// extension takes that alarm off. A quiet notification says so; <c>lfMealEnded</c> names the reminder.
+    /// </summary>
+    /// <param name="by">The name of the user who set the reminder.</param>
+    Task<PushResult> SendMealEndedAsync(ApnsConfig cfg, string mealId, string by, CancellationToken ct);
 }
 
 /// <summary>Fork: what a Pager push is.</summary>

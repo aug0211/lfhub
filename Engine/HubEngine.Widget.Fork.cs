@@ -30,8 +30,9 @@ public sealed partial class HubEngine
 
     /// <summary>
     /// The widget's view: the Live Activity snapshot the hub builds for the iPhone whose card it shows
-    /// (with that phone's settings, as its unit), the readings of its graph, and that phone's card look
-    /// and meal reminder. Null while the hub has no snapshot for the patient.
+    /// (with that phone's settings, as its unit), the readings of its graph, that phone's card look, and
+    /// the meal reminder the device itself counts down, of those the patient's devices set
+    /// (<see cref="MealFor"/>). Null while the hub has no snapshot for the patient.
     /// </summary>
     public JsonObject? WidgetBody(Device device, List<Device> devices)
     {
@@ -45,7 +46,7 @@ public sealed partial class HubEngine
             ["readings"] = rt.State.WidgetReadings(now - WidgetGraph),
         };
         if (source?.ClientSettings[CardSettingKey] is JsonObject card) body["card"] = card.DeepClone();
-        if (source?.ClientSettings[MealReminderKey] is JsonObject meal) body["meal"] = meal.DeepClone();
+        if (MealFor(device, SharedMeals(devices, now), now) is { } meal) body["meal"] = meal;
         return body;
     }
 

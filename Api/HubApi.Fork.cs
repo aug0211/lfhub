@@ -281,8 +281,9 @@ public static partial class HubApi
     /// </summary>
     private static void MapPager(RouteGroupBuilder v1, TimeProvider time)
     {
-        MapMacs(v1);
+        MapMacs(v1, time);
         MapUsers(v1, time);
+        MapMeals(v1, time);
 
         // A page takes a deliberate press of Pager's button: a few a minute per device is plenty.
         // Pages with and without a voice clip count together.
@@ -602,6 +603,64 @@ public static partial class HubApi
     /// <summary>Fork: the most of a BG widget report the log keeps.</summary>
     private const int WidgetReportLimit = 2000;
 
+    /// <summary>Fork: the header a device's meal token goes in (HubEngine.MealToken).</summary>
+    internal const string MealTokenHeader = "X-LFHub-Meal";
+
+    /// <summary>
+    /// Fork: meal reminders shared between the patient's devices (HubEngine.MealSharing.Fork.cs).
+    /// GET /v1/meals lists them as the calling device shows them; the bundle's "meals" part gives an
+    /// open app the same without asking. GET /v1/device/mealtoken gives a device its meal token, with
+    /// which PUT /v1/device/meals reports the reminders the device set, hid and rings its alarm for:
+    /// the app's notification service extension does, since it cannot read the device key.
+    /// </summary>
+    private static void MapMeals(RouteGroupBuilder v1, TimeProvider time)
+    {
+        // A device's lists change a few times for each reminder.
+        var reports = new SlidingWindowLimiter<Guid>(30, TimeSpan.FromMinutes(1), time);
+
+        v1.MapGet("/meals", async (HttpContext ctx, HubStore store) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var devices = await store.DevicesForPatientAsync(device.PatientId);
+            var meals = HubEngine.MealsFor(device, devices, time.GetUtcNow().UtcDateTime);
+            return Results.Content(HubEngine.MealsPart(meals).ToJsonString(), "application/json");
+        });
+
+        v1.MapGet("/device/mealtoken", async (HttpContext ctx, HubStore store) =>
+        {
+            if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
+            var key = ctx.Request.Headers.Authorization.ToString()["Bearer ".Length..].Trim();
+            return Results.Ok(new WidgetTokenResponse(HubEngine.MealToken(device.Id, HubStore.KeyHashOf(key))));
+        });
+
+        // The three lists as the device has them now, in place of those the hub holds for it. The
+        // token is the credential; it is never logged.
+        v1.MapPut("/device/meals", async (JsonObject lists, HttpContext ctx, HubStore store, HubEngine engine,
+            ILogger<HubEngine> log) =>
+        {
+            var token = ctx.Request.Headers[MealTokenHeader].ToString();
+            if (HubEngine.WidgetTokenDevice(token) is not { } id
+                || await store.KeyHashAsync(id) is not { } keyHash
+                || !HubEngine.MealTokenMatches(token, id, keyHash)
+                || await store.DeviceAsync(id) is not { } device)
+                return Results.Unauthorized();
+            if (!reports.TryTake(device.Id)) return TooManyRequests(ctx, "too many meal reminder reports");
+            if (HubEngine.CheckedMealLists(lists) is not { } reported)
+                return Results.Problem("lfMealsSet, lfMealsHidden and lfMealAlarms: lists of meal reminders and of their ids",
+                    statusCode: 400);
+            var settings = (JsonObject)device.ClientSettings.DeepClone();
+            foreach (var (name, list) in reported) settings[name] = list?.DeepClone();
+            await store.SetClientSettingsAsync(device.Id, settings);
+            log.LogInformation("Meal reminders reported by {Device}: {Set} set, {Hidden} hidden, {Alarms} with its alarm on",
+                device.Id, MealCount(reported, HubEngine.MealsSetKey), MealCount(reported, HubEngine.MealsHiddenKey),
+                MealCount(reported, HubEngine.MealAlarmsKey));
+            engine.Kick(device.PatientId);
+            return Results.NoContent();
+        });
+    }
+
+    private static int MealCount(JsonObject lists, string name) => lists[name] is JsonArray list ? list.Count : 0;
+
     private static IResult UnclaimedMac() =>
         Results.Problem("claim this Mac from your iPhone first, under Settings → LF Hub", statusCode: 403);
 
@@ -803,7 +862,7 @@ public static partial class HubApi
             _ => "phone",
         });
 
-    private static void MapMacs(RouteGroupBuilder v1)
+    private static void MapMacs(RouteGroupBuilder v1, TimeProvider time)
     {
         v1.MapGet("/devices/macs", async (HttpContext ctx, HubStore store) =>
         {
@@ -814,8 +873,9 @@ public static partial class HubApi
         });
 
         // A Mac's BG widget shows the Live Activity card as the iPhone that claimed it sets it: that
-        // phone's "laCard" client setting, with the meal reminder the phone's card counts down as
-        // "meal". A phone gets its own; 404 when there is none.
+        // phone's "laCard" client setting, with the meal reminder the calling device counts down, of
+        // those the patient's devices set, as "meal" (HubEngine.MealFor). A phone gets its own card;
+        // 404 when there is none.
         v1.MapGet("/device/card", async (HttpContext ctx, HubStore store) =>
         {
             if (await Authenticate(ctx, store) is not { } device) return Results.Unauthorized();
@@ -823,7 +883,8 @@ public static partial class HubApi
             var source = HubEngine.CardSource(device, devices);
             if (source?.ClientSettings[CardSettingKey] is not JsonObject card) return Results.NotFound();
             var body = (JsonObject)card.DeepClone();
-            if (source.ClientSettings[HubEngine.MealReminderKey] is JsonObject meal) body["meal"] = meal.DeepClone();
+            var now = time.GetUtcNow().UtcDateTime;
+            if (HubEngine.MealFor(device, HubEngine.SharedMeals(devices, now), now) is { } meal) body["meal"] = meal;
             return Results.Content(body.ToJsonString(), "application/json");
         });
 

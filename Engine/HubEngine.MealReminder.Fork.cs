@@ -7,13 +7,14 @@ using LFHub.Db;
 namespace LFHub.Engine;
 
 /// <summary>
-/// Fork: the meal reminder's countdown in the phone's Live Activity. The phone that sent a meal
-/// or bolus with a reminder lists it in the <see cref="MealReminderKey"/> client setting, as
-/// <c>{"id", "dueAt" (Unix seconds), "carbs", "bolus"}</c>, and drops the key once it has none.
-/// Every Live Activity push to that phone carries it as <c>"meal"</c> in the content state, so
-/// the countdown stays on the card as readings come in, until <see cref="MealEatNowFor"/> after
-/// it is due. The card counts down on its own; the hub pushes again when the meal appears or
-/// changes, when it falls due (the card then reads Eat now) and when it ends.
+/// Fork: the meal reminder's countdown in a device's Live Activity. Every Live Activity push carries
+/// the reminder the device counts down as <c>"meal"</c> in the content state,
+/// <c>{"id", "dueAt" (Unix seconds), "carbs", "bolus"}</c>, so the countdown stays on the card as
+/// readings come in, until <see cref="MealEatNowFor"/> after it is due. The card counts down on its
+/// own; the hub pushes again when the meal appears or changes, when it falls due (the card then reads
+/// Eat now) and when it ends. Which reminder that is, of all the patient's devices set, is in
+/// HubEngine.MealSharing.Fork.cs. A phone on a version that shares none lists the one it set itself
+/// in the <see cref="MealReminderKey"/> client setting, and drops the key once it has none.
 /// </summary>
 public sealed partial class HubEngine
 {
@@ -31,16 +32,6 @@ public sealed partial class HubEngine
 
     /// What each phone's Live Activity last showed of its meal, for the log.
     private readonly ConcurrentDictionary<Guid, string> _mealShown = new();
-
-    /// <summary>
-    /// The meal the phone's Live Activity shows now, as the content state carries it; null when it
-    /// lists none, when the listing does not parse, or when it ended <see cref="MealEatNowFor"/>
-    /// after it was due.
-    /// </summary>
-    internal static JsonObject? MealForLiveActivity(Device device, DateTime now) =>
-        ParseMeal(device.ClientSettings[MealReminderKey]) is { } meal && now < MealDue(meal) + MealEatNowFor
-            ? meal
-            : null;
 
     /// <summary>The phone's listing with the four fields checked; null when one is missing or wrong.</summary>
     private static JsonObject? ParseMeal(JsonNode? node)

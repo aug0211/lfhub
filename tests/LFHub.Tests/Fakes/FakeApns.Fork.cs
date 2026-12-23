@@ -27,6 +27,15 @@ internal sealed partial class FakeApns
         return Task.FromResult(WidgetResult?.Invoke(push) ?? Result);
     }
 
+    /// Fork: the pushes that take a meal reminder's alarm off, with the device token each went to.
+    public List<(string Token, string MealId, string By)> MealsEnded { get; } = [];
+
+    public Task<PushResult> SendMealEndedAsync(ApnsConfig cfg, string mealId, string by, CancellationToken ct)
+    {
+        MealsEnded.Add((cfg.Token, mealId, by));
+        return Task.FromResult(Result);
+    }
+
     /// Fork: the pages, with the device token each went to, in the order they went out.
     public List<(string Token, PagePush Page, bool Critical)> Pages { get; } = [];
 

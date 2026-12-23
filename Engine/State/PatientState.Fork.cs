@@ -31,6 +31,13 @@ public sealed partial class PatientState
         KeepBundlePart("people", new System.Text.Json.Nodes.JsonObject { ["change"] = change });
 
     /// <summary>
+    /// Fork: the bundle's "meals" part: the meal reminders the patient's devices set, for all of them
+    /// to show (HubEngine.MealSharing.Fork.cs). It moves when one appears, changes or ends, so an
+    /// open app takes it at once.
+    /// </summary>
+    internal void KeepMealsPart(System.Text.Json.Nodes.JsonObject meals) => KeepBundlePart("meals", meals);
+
+    /// <summary>
     /// Fork: this copy of the patient's state, new whenever the hub starts following them, as after a
     /// restart: a version counts only with the copy it came from.
     /// </summary>
