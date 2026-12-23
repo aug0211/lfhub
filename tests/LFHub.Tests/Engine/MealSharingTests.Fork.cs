@@ -18,6 +18,9 @@ public class MealSharingTests
     /// The first reminder's id alone, as a device lists it hidden or with its alarm on.
     private static readonly string[] JustMeal = [MealId];
 
+    /// The other reminder's id alone.
+    private static readonly string[] JustOther = [OtherId];
+
     private static long Unix(DateTime t) => (long)(t - DateTime.UnixEpoch).TotalSeconds;
 
     private static JsonObject Meal(DateTime dueAt, string id = MealId) => new()
@@ -194,11 +197,116 @@ public class MealSharingTests
         Assert.Equal("Mom", push.Token);
         Assert.Equal(MealId, push.MealId);
         Assert.Equal("Dad", push.By);
+        Assert.Equal(EngineHarness.Start.AddMinutes(15), push.DueAt);
         Assert.Empty(Shared(h));
         Assert.Null(MealOn(h, "Gran"));
+        // It goes out after every device's own pushes of the pass, so it never holds an alarm back.
+        Assert.Equal("mealended", h.Apns.Sent[^1]);
+        Assert.Equal("liveactivity", h.Apns.Sent[^2]);
 
         await h.FromAppAsync();
         Assert.Single(h.Apns.MealsEnded);
+    }
+
+    [Fact]
+    public async Task DeviceThatTurnsItsAlarmOnJustAfterTheWithdrawal_IsStillTold()
+    {
+        var h = new EngineHarness();
+        var dad = Phone(h, "Dad", Lists([Meal(EngineHarness.Start.AddMinutes(15))]));
+        var mom = Phone(h, "Mom");
+        await StartAsync(h);
+
+        dad.ClientSettings = Lists([]);
+        await h.FromAppAsync();
+        Assert.Empty(h.Apns.MealsEnded);
+
+        // Mom's list, with the alarm she turned on a moment before, reaches the hub only now.
+        mom.ClientSettings = Lists([], alarms: JustMeal);
+        await h.FromAppAsync();
+        Assert.Equal("Mom", Assert.Single(h.Apns.MealsEnded).Token);
+
+        await h.TicksAsync(TimeSpan.FromMinutes(1));
+        Assert.Single(h.Apns.MealsEnded);
+    }
+
+    [Fact]
+    public async Task WithdrawalPushThatFails_IsTriedAgainHalfAMinuteOn()
+    {
+        var h = new EngineHarness();
+        var dad = Phone(h, "Dad", Lists([Meal(EngineHarness.Start.AddMinutes(15))]));
+        Phone(h, "Mom", Lists([], alarms: JustMeal));
+        await StartAsync(h);
+
+        dad.ClientSettings = Lists([]);
+        h.Apns.Result = new LFHub.Apns.PushResult(false, "503 ServiceUnavailable", false, 503);
+        await h.FromAppAsync();
+        Assert.Single(h.Apns.MealsEnded);
+        Assert.Contains("to take its alarm off failed", h.Logs.Logger.Text, StringComparison.Ordinal);
+
+        // Not on the passes that follow at once, as each open app uploads its lists.
+        h.Apns.Result = new LFHub.Apns.PushResult(true, "200", false, 200);
+        await h.FromAppAsync();
+        await h.FromAppAsync();
+        Assert.Single(h.Apns.MealsEnded);
+
+        await h.TicksAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(2, h.Apns.MealsEnded.Count);
+        await h.TicksAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(2, h.Apns.MealsEnded.Count);
+    }
+
+    [Fact]
+    public async Task WithdrawalPushThatKeepsFailing_IsGivenUpAfterFiveTries()
+    {
+        var h = new EngineHarness();
+        var dad = Phone(h, "Dad", Lists([Meal(EngineHarness.Start.AddMinutes(30))]));
+        Phone(h, "Mom", Lists([], alarms: JustMeal));
+        await StartAsync(h);
+
+        dad.ClientSettings = Lists([]);
+        h.Apns.Result = new LFHub.Apns.PushResult(false, "503 ServiceUnavailable", false, 503);
+        await h.TicksAsync(TimeSpan.FromMinutes(10));
+        Assert.Equal(5, h.Apns.MealsEnded.Count);
+    }
+
+    [Fact]
+    public async Task DeviceThatListsTheAlarmOnceTheReminderWouldHaveRung_IsNotTold()
+    {
+        var h = new EngineHarness();
+        var dad = Phone(h, "Dad", Lists([Meal(EngineHarness.Start.AddMinutes(2))]));
+        var mom = Phone(h, "Mom");
+        await StartAsync(h);
+
+        dad.ClientSettings = Lists([]);
+        await h.FromAppAsync();
+        await h.TicksAsync(TimeSpan.FromMinutes(3));
+
+        mom.ClientSettings = Lists([], alarms: JustMeal);
+        await h.FromAppAsync();
+        Assert.Empty(h.Apns.MealsEnded);
+    }
+
+    [Fact]
+    public async Task DeviceOnAnOlderVersionThatListsAnotherReminder_TakesNoAlarmOff()
+    {
+        var h = new EngineHarness();
+        var dad = Phone(h, "Dad", new JsonObject { [HubEngine.MealReminderKey] = Meal(EngineHarness.Start.AddMinutes(15)) });
+        Phone(h, "Mom", Lists([], alarms: JustMeal));
+        await StartAsync(h);
+
+        // Dad's version lists only the reminder its own card shows: a sooner one, from his watch,
+        // takes the first one's place there while both count down.
+        dad.ClientSettings = new JsonObject { [HubEngine.MealReminderKey] = Meal(EngineHarness.Start.AddMinutes(5), OtherId) };
+        await h.FromAppAsync();
+        Assert.Empty(h.Apns.MealsEnded);
+        Assert.Contains("not taken for withdrawn", h.Logs.Logger.Text, StringComparison.Ordinal);
+
+        // Dropped altogether, a reminder of that version is withdrawn.
+        Phone(h, "Gran", Lists([], alarms: JustOther));
+        await h.FromAppAsync();
+        dad.ClientSettings = new JsonObject();
+        await h.FromAppAsync();
+        Assert.Equal("Gran", Assert.Single(h.Apns.MealsEnded).Token);
     }
 
     [Fact]
@@ -259,6 +367,26 @@ public class MealSharingTests
     }
 
     [Fact]
+    public void Watch_LeavesOutWhatItsPhoneHid()
+    {
+        var h = new EngineHarness();
+        var watch = h.AddDevice();
+        var settings = Lists([], hidden: JustMeal);
+        settings[HubEngine.WatchDeviceKey] = watch.Id.ToString();
+        var dad = Phone(h, "Dad", settings);
+        var mom = Phone(h, "Mom", Lists([Meal(EngineHarness.Start.AddMinutes(15)), Meal(EngineHarness.Start.AddMinutes(30), OtherId)]));
+        var devices = h.Store.Devices.Values.Select(r => r.ToDevice()).ToList();
+
+        LFHub.Db.Device Named(FakeStore.Row row) => devices.Single(d => d.Id == row.Id);
+        List<string> Ids(FakeStore.Row row) =>
+            HubEngine.MealsFor(Named(row), devices, EngineHarness.Start).Select(m => m.Id).ToList();
+
+        Assert.Equal(OtherId, Assert.Single(Ids(watch)));
+        Assert.Equal(OtherId, Assert.Single(Ids(dad)));
+        Assert.Equal(2, Ids(mom).Count);
+    }
+
+    [Fact]
     public async Task MacsWidget_CountsDownTheSharedReminder_UntilTheMacHidesIt()
     {
         var h = new EngineHarness();
@@ -281,13 +409,16 @@ public class MealSharingTests
     }
 
     [Fact]
-    public void ReminderListedFarAhead_OrByNoParsingEntry_IsLeftOut()
+    public void ReminderListedFarAhead_OrByNoParsingEntry_OrWithAmountsNoMealHas_IsLeftOut()
     {
         var h = new EngineHarness();
+        var dueAt = Unix(EngineHarness.Start.AddMinutes(15));
         var entries = new List<JsonObject>
         {
             Meal(EngineHarness.Start.AddHours(3)),
             new() { ["id"] = OtherId, ["dueAt"] = "soon", ["carbs"] = 2, ["bolus"] = 0 },
+            new() { ["id"] = "huge carbs", ["dueAt"] = dueAt, ["carbs"] = 1e19, ["bolus"] = 0 },
+            new() { ["id"] = "huge bolus", ["dueAt"] = dueAt, ["carbs"] = 30, ["bolus"] = 2001 },
         };
         Phone(h, "Dad", Lists(entries));
         var devices = h.Store.Devices.Values.Select(r => r.ToDevice()).ToList();

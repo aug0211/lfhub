@@ -633,8 +633,8 @@ public static partial class HubApi
             return Results.Ok(new WidgetTokenResponse(HubEngine.MealToken(device.Id, HubStore.KeyHashOf(key))));
         });
 
-        // The three lists as the device has them now, in place of those the hub holds for it. The
-        // token is the credential; it is never logged.
+        // The three lists as the device has them now, in place of those the hub holds for it; its
+        // other client settings stay as they are. The token is the credential; it is never logged.
         v1.MapPut("/device/meals", async (JsonObject lists, HttpContext ctx, HubStore store, HubEngine engine,
             ILogger<HubEngine> log) =>
         {
@@ -648,9 +648,7 @@ public static partial class HubApi
             if (HubEngine.CheckedMealLists(lists) is not { } reported)
                 return Results.Problem("lfMealsSet, lfMealsHidden and lfMealAlarms: lists of meal reminders and of their ids",
                     statusCode: 400);
-            var settings = (JsonObject)device.ClientSettings.DeepClone();
-            foreach (var (name, list) in reported) settings[name] = list?.DeepClone();
-            await store.SetClientSettingsAsync(device.Id, settings);
+            await store.MergeClientSettingsAsync(device.Id, reported);
             log.LogInformation("Meal reminders reported by {Device}: {Set} set, {Hidden} hidden, {Alarms} with its alarm on",
                 device.Id, MealCount(reported, HubEngine.MealsSetKey), MealCount(reported, HubEngine.MealsHiddenKey),
                 MealCount(reported, HubEngine.MealAlarmsKey));

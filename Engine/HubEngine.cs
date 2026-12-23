@@ -401,7 +401,7 @@ public sealed partial class HubEngine : BackgroundService
             var settings = devices.ToDictionary(d => d.Id, ClientSettingsFor);
             rt.State.UpdateFetchSettings(settings.Values);
             foreach (var device in devices) rt.State.NoteCalibration(device.ClientSettings); // Fork: before any device's alarms wait after one
-            await GuardAsync("Meal reminders", patientId, () => ShareMealsAsync(patientId, devices, rt.State, ct), ct); // Fork: one list for all the patient's devices
+            await GuardAsync("Meal reminders", patientId, () => ShareMealsAsync(patientId, devices, rt.State), ct); // Fork: one list for all the patient's devices
             if (refresh)
             {
                 var before = rt.State.LatestReading?.At; // Fork: a newer reading the refresh finds is new data.
@@ -437,6 +437,7 @@ public sealed partial class HubEngine : BackgroundService
                 await GuardAsync("Watch complication", device.Id, () => WatchComplicationAsync(device, rt.State, ct), ct); // Fork
                 await GuardAsync("Watch hold", device.Id, () => WatchHoldsAsync(device, ct), ct); // Fork
             }
+            await GuardAsync("Meal reminder pushes", patientId, () => TellMealsWithdrawnAsync(patientId, devices, ct), ct); // Fork: after every device's alarms
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

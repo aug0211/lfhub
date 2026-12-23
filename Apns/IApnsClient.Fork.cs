@@ -23,11 +23,12 @@ public partial interface IApnsClient
 
     /// <summary>
     /// Fork: to a device that rings its own alarm for a meal reminder another device set: the reminder
-    /// is no longer active (<c>HubEngine.ShareMealsAsync</c>), so the app's notification service
+    /// is no longer active (<c>HubEngine.TellMealsWithdrawnAsync</c>), so the app's notification service
     /// extension takes that alarm off. A quiet notification says so; <c>lfMealEnded</c> names the reminder.
     /// </summary>
     /// <param name="by">The name of the user who set the reminder.</param>
-    Task<PushResult> SendMealEndedAsync(ApnsConfig cfg, string mealId, string by, CancellationToken ct);
+    /// <param name="dueAt">When the reminder would have rung: the push is not delivered after that.</param>
+    Task<PushResult> SendMealEndedAsync(ApnsConfig cfg, string mealId, string by, DateTime dueAt, CancellationToken ct);
 }
 
 /// <summary>Fork: what a Pager push is.</summary>

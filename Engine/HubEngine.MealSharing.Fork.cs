@@ -21,8 +21,8 @@ namespace LFHub.Engine;
 /// for the others: it leaves the list when the device that set it no longer lists it (Trio reported
 /// a failure, or that device set a newer one), or ten minutes after it is due. A device that turned
 /// its own alarm on for a reminder another device set lists it in <see cref="MealAlarmsKey"/>, and
-/// is told with a push when that reminder leaves the list before it is due, so the alarm comes off
-/// there with LoopFollow closed.
+/// is told with a push when that reminder leaves the list before it is due
+/// (<see cref="TellMealsWithdrawnAsync"/>), so the alarm comes off there with LoopFollow closed.
 ///
 /// An app's notification service extension has no device key. It reports its device's lists with
 /// the device's meal token (<see cref="MealToken"/>), which does that and nothing else, so a
@@ -164,11 +164,41 @@ public sealed partial class HubEngine
     }
 
     /// <summary>
-    /// Joins the devices' lists into the patient's shared reminders for this pass, keeps the bundle's
-    /// "meals" part, which ends the long polls of the open apps when it changed, and tells the devices
-    /// that ring their own alarm for a reminder that it left the list before it was due.
+    /// A reminder that left the list before it was due, kept until then: the devices that ring their
+    /// own alarm for it are told, each once.
     /// </summary>
-    private async Task ShareMealsAsync(Guid patientId, List<Device> devices, PatientState state, CancellationToken ct)
+    private sealed class WithdrawnMeal(SharedMeal meal)
+    {
+        public SharedMeal Meal { get; } = meal;
+
+        /// The devices APNs took the push for.
+        public HashSet<Guid> Told { get; } = [];
+
+        /// How often the push to a device failed.
+        public Dictionary<Guid, int> Failed { get; } = [];
+
+        /// When the push to a device last failed.
+        public Dictionary<Guid, DateTime> FailedAt { get; } = [];
+    }
+
+    /// Each patient's reminders withdrawn before they were due, until they would have been.
+    private readonly ConcurrentDictionary<Guid, List<WithdrawnMeal>> _mealsWithdrawn = new();
+
+    /// A push that tells a device of a withdrawn reminder is tried this many times.
+    private const int MealEndedTries = 5;
+
+    /// The least time between two of those tries. A pass runs for every upload, several a second
+    /// as the open apps answer a changed list, and APNs is not back that soon.
+    private static readonly TimeSpan MealEndedRetryAfter = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Joins the devices' lists into the patient's shared reminders for this pass and keeps the
+    /// bundle's "meals" part, which ends the long polls of the open apps when it changed. A reminder
+    /// that left the list before it was due is noted as withdrawn, for
+    /// <see cref="TellMealsWithdrawnAsync"/> at the end of the pass. Nothing here waits: it runs
+    /// ahead of the devices' alarm checks.
+    /// </summary>
+    private Task ShareMealsAsync(Guid patientId, List<Device> devices, PatientState state)
     {
         var now = UtcNow;
         var shared = SharedMeals(devices, now);
@@ -181,28 +211,80 @@ public sealed partial class HubEngine
             _log.LogInformation("Meal reminder {Meal}, set on {Device}, shows on the patient's devices; due at {DueAt:HH:mm:ss} UTC",
                 ShortMealId(meal.Id), meal.Device, meal.Due);
         }
-        if (!known || before is null) return;
+
+        // One that is listed again was not withdrawn after all; one past its time needs no telling.
+        var withdrawn = _mealsWithdrawn.GetOrAdd(patientId, _ => []);
+        withdrawn.RemoveAll(w => now >= w.Meal.Due || shared.Any(m => m.Id == w.Meal.Id));
+        if (!known || before is null) return Task.CompletedTask;
 
         foreach (var gone in before.Where(b => shared.All(m => m.Id != b.Id)))
         {
             if (now >= gone.Due)
             {
                 _log.LogInformation("Meal reminder {Meal} is over", ShortMealId(gone.Id));
-                continue;
             }
-            _log.LogInformation("Meal reminder {Meal} is withdrawn before it is due: {Device} no longer lists it",
-                ShortMealId(gone.Id), gone.Device);
+            else if (ListsAnotherOnAnOlderVersion(gone, devices))
+            {
+                // That device's version lists only the reminder its own card shows: this one may
+                // still count down there, behind a sooner one. No push takes an alarm off for that,
+                // so a device with LoopFollow closed keeps its alarm. An open app still sees the
+                // reminder leave the list and ends it there, until that device lists it again; that
+                // lasts only while a device is on that version.
+                _log.LogInformation("Meal reminder {Meal} is no longer listed by {Device}, which lists another: not taken for withdrawn",
+                    ShortMealId(gone.Id), gone.Device);
+            }
+            else
+            {
+                _log.LogInformation("Meal reminder {Meal} is withdrawn before it is due: {Device} no longer lists it",
+                    ShortMealId(gone.Id), gone.Device);
+                withdrawn.Add(new WithdrawnMeal(gone));
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    /// The device that set the reminder is on a version that lists one reminder only, and lists another.
+    private static bool ListsAnotherOnAnOlderVersion(SharedMeal gone, List<Device> devices) =>
+        devices.FirstOrDefault(d => d.Id == gone.Device) is { } setter && !ListsMeals(setter)
+        && ParseMeal(setter.ClientSettings[MealReminderKey]) is not null;
+
+    /// <summary>
+    /// Tells each device that rings its own alarm for a withdrawn reminder, so the alarm comes off
+    /// there with LoopFollow closed: once, until the reminder would have been due. A device that
+    /// lists the alarm only after the reminder was withdrawn is told then; a push APNs refused is
+    /// tried again, <see cref="MealEndedRetryAfter"/> apart. It runs after every device's alarm
+    /// check, so a slow push never delays those.
+    /// </summary>
+    private async Task TellMealsWithdrawnAsync(Guid patientId, List<Device> devices, CancellationToken ct)
+    {
+        if (!_mealsWithdrawn.TryGetValue(patientId, out var withdrawn) || withdrawn.Count == 0) return;
+        var now = UtcNow;
+        foreach (var gone in withdrawn)
+        {
+            if (now >= gone.Meal.Due) continue;
             foreach (var device in devices)
             {
-                if (device.Apns is null || device.Id == gone.Device || !MealIds(device, MealAlarmsKey).Contains(gone.Id))
+                if (device.Apns is null || device.Id == gone.Meal.Device || gone.Told.Contains(device.Id)
+                    || !MealIds(device, MealAlarmsKey).Contains(gone.Meal.Id))
                     continue;
-                var result = await _apns.SendMealEndedAsync(device.Apns, gone.Id, gone.By, ct);
+                var failed = gone.Failed.TryGetValue(device.Id, out var times) ? times : 0;
+                if (failed >= MealEndedTries) continue;
+                if (gone.FailedAt.TryGetValue(device.Id, out var failedAt) && now - failedAt < MealEndedRetryAfter) continue;
+                var result = await _apns.SendMealEndedAsync(device.Apns, gone.Meal.Id, gone.Meal.By, gone.Meal.Due, ct);
                 await TrackPushAsync(device.Id, result, PushKind.Device);
                 if (result.Delivered)
-                    _log.LogInformation("Meal reminder {Meal}: {Device} told to take its alarm off", ShortMealId(gone.Id), device.Id);
+                {
+                    gone.Told.Add(device.Id);
+                    _log.LogInformation("Meal reminder {Meal}: {Device} told to take its alarm off",
+                        ShortMealId(gone.Meal.Id), device.Id);
+                }
                 else
+                {
+                    gone.Failed[device.Id] = failed + 1;
+                    gone.FailedAt[device.Id] = now;
                     _log.LogWarning("Meal reminder {Meal}: telling {Device} to take its alarm off failed: {Status}",
-                        ShortMealId(gone.Id), device.Id, result.Status);
+                        ShortMealId(gone.Meal.Id), device.Id, result.Status);
+                }
             }
         }
     }

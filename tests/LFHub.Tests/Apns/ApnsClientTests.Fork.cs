@@ -24,6 +24,34 @@ public sealed partial class ApnsClientTests
         Assert.Equal("""{"aps":{"content-changed":true}}""", request.Body);
     }
 
+    /// Fork: the push that takes a withdrawn meal reminder's alarm off a device: quiet, marked for
+    /// both the app's notification service extension and the app itself, and not delivered once the
+    /// reminder would have rung.
+    [Fact]
+    public async Task MealEnded_NamesTheReminder_ForTheExtensionAndTheApp()
+    {
+        const string mealId = "0A1B2C3D-0000-4000-8000-000000000000.mr15";
+        var dueAt = Start.AddMinutes(12).UtcDateTime;
+        Assert.True((await _client.SendMealEndedAsync(Config(), mealId, "Dad", dueAt, Ct)).Delivered);
+
+        var request = Assert.Single(_server.Requests);
+        Assert.Equal("org.example.app", request.Headers["apns-topic"]);
+        Assert.Equal("alert", request.Headers["apns-push-type"]);
+        Assert.Equal("10", request.Headers["apns-priority"]);
+        Assert.Equal(Start.AddMinutes(12).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
+            request.Headers["apns-expiration"]);
+
+        var payload = JsonNode.Parse(request.Body)!;
+        Assert.Equal(mealId, payload["lfMealEnded"]!.GetValue<string>());
+        var aps = payload["aps"]!;
+        Assert.Equal(1, aps["mutable-content"]!.GetValue<int>());
+        Assert.Equal(1, aps["content-available"]!.GetValue<int>());
+        Assert.Equal("passive", aps["interruption-level"]!.GetValue<string>());
+        Assert.Null(aps["sound"]);
+        Assert.Equal("Meal reminder ended", aps["alert"]!["title"]!.GetValue<string>());
+        Assert.StartsWith("Dad\u2019s meal reminder", aps["alert"]!["body"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
     private static readonly Guid PageId = Guid.Parse("0a0b0c0d-0e0f-1011-1213-141516171819");
     private static readonly Guid FromId = Guid.Parse("1a1b1c1d-1e1f-2021-2223-242526272829");
     private static readonly Guid ClipId = Guid.Parse("2a2b2c2d-2e2f-3031-3233-343536373839");

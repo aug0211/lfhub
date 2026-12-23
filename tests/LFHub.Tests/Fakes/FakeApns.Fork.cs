@@ -28,11 +28,13 @@ internal sealed partial class FakeApns
     }
 
     /// Fork: the pushes that take a meal reminder's alarm off, with the device token each went to.
-    public List<(string Token, string MealId, string By)> MealsEnded { get; } = [];
+    public List<(string Token, string MealId, string By, DateTime DueAt)> MealsEnded { get; } = [];
 
-    public Task<PushResult> SendMealEndedAsync(ApnsConfig cfg, string mealId, string by, CancellationToken ct)
+    public Task<PushResult> SendMealEndedAsync(ApnsConfig cfg, string mealId, string by, DateTime dueAt,
+        CancellationToken ct)
     {
-        MealsEnded.Add((cfg.Token, mealId, by));
+        MealsEnded.Add((cfg.Token, mealId, by, dueAt));
+        Sent.Add("mealended");
         return Task.FromResult(Result);
     }
 

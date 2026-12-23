@@ -30,6 +30,11 @@ public sealed partial class HubEngine
     /// The longest command id the hub passes on.
     private const int MaxMealIdLength = 100;
 
+    /// The most carbs (g) and insulin (U) a reminder lists. More is no meal, and the hub passes none
+    /// on: the other devices draw these numbers.
+    private const double MaxMealCarbs = 2000;
+    private const double MaxMealBolus = 200;
+
     /// What each phone's Live Activity last showed of its meal, for the log.
     private readonly ConcurrentDictionary<Guid, string> _mealShown = new();
 
@@ -41,8 +46,8 @@ public sealed partial class HubEngine
             id.Length is 0 or > MaxMealIdLength)
             return null;
         if (!TryNumber(listed["dueAt"], out var dueAt) || dueAt is <= 0 or >= LatestMealDueAt) return null;
-        if (!TryNumber(listed["carbs"], out var carbs) || carbs < 0) return null;
-        if (!TryNumber(listed["bolus"], out var bolus) || bolus < 0) return null;
+        if (!TryNumber(listed["carbs"], out var carbs) || carbs is < 0 or > MaxMealCarbs) return null;
+        if (!TryNumber(listed["bolus"], out var bolus) || bolus is < 0 or > MaxMealBolus) return null;
         return new JsonObject { ["id"] = id, ["dueAt"] = dueAt, ["carbs"] = carbs, ["bolus"] = bolus };
     }
 

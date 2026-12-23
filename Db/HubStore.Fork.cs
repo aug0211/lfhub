@@ -19,6 +19,20 @@ public sealed partial class HubStore
     }
 
     /// <summary>
+    /// Fork: puts <paramref name="patch"/>'s keys into the device's client settings in one statement,
+    /// leaving its other keys as they are, so a whole upload of the client settings stored at the
+    /// same moment is not undone (PUT /v1/device/meals).
+    /// </summary>
+    public async Task MergeClientSettingsAsync(Guid deviceId, System.Text.Json.Nodes.JsonObject patch)
+    {
+        await using var cmd = _ds.CreateCommand(
+            "UPDATE lfhub.devices SET client_settings = client_settings || @s WHERE id = @id");
+        cmd.Parameters.Add(new NpgsqlParameter("s", NpgsqlDbType.Jsonb) { Value = patch.ToJsonString() });
+        cmd.Parameters.AddWithValue("id", deviceId);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
     /// Fork: the fork's own tables, made if they are missing as the migrations finish, under their
     /// lock (<see cref="Migrate(int)"/>), rather than as migrations, so the schema version stays
     /// upstream's and upstream's next migration still runs. Pager's pages and replies, for a day;

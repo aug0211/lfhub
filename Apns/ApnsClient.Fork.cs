@@ -181,10 +181,13 @@ public sealed partial class ApnsClient
     /// <summary>
     /// Fork: a meal reminder the device rings its own alarm for is no longer active. `mutable-content`
     /// routes it through the app's notification service extension, which takes the alarm off;
-    /// `lfMealEnded` names the reminder. It arrives as a passive notification, at priority 10 so it is
-    /// not held back, and is not delivered once the reminder would have rung anyway.
+    /// `content-available` also hands it to the app where it runs, as on a Mac, which has no such
+    /// extension. `lfMealEnded` names the reminder. It arrives as a passive notification, at
+    /// priority 10 so it is not held back, and is not delivered once the reminder would have rung
+    /// anyway (<paramref name="dueAt"/>).
     /// </summary>
-    public Task<PushResult> SendMealEndedAsync(ApnsConfig cfg, string mealId, string by, CancellationToken ct)
+    public Task<PushResult> SendMealEndedAsync(ApnsConfig cfg, string mealId, string by, DateTime dueAt,
+        CancellationToken ct)
     {
         var payload = new JsonObject
         {
@@ -198,12 +201,13 @@ public sealed partial class ApnsClient
                 ["thread-id"] = "lfhub-meal",
                 ["interruption-level"] = "passive",
                 ["mutable-content"] = 1,
+                ["content-available"] = 1,
             },
             ["lfMealEnded"] = mealId,
         };
         var headers = new Dictionary<string, string>
         {
-            ["apns-expiration"] = _time.GetUtcNow().AddHours(1).ToUnixTimeSeconds()
+            ["apns-expiration"] = new DateTimeOffset(DateTime.SpecifyKind(dueAt, DateTimeKind.Utc)).ToUnixTimeSeconds()
                 .ToString(CultureInfo.InvariantCulture),
         };
         return SendAsync(cfg, cfg.Token, cfg.BundleId, payload, "alert", "10", ct, headers);
