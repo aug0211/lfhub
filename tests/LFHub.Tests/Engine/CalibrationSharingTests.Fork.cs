@@ -26,7 +26,8 @@ public class CalibrationSharingTests
         h.AddDevice(r =>
         {
             r.Settings = new JsonObject { [HubEngine.UserNameKey] = name };
-            r.ClientSettings = clientSettings;
+            // As the hub reads them from its database: parsed JSON.
+            r.ClientSettings = JsonNode.Parse(clientSettings.ToJsonString())!.AsObject();
             r.Apns = r.Apns! with { Token = name };
         });
 
@@ -89,7 +90,7 @@ public class CalibrationSharingTests
         await h.FromAppAsync();
         Assert.Equal(before, h.Engine.BundleChanges(h.Patient.Id, 0, null)!["parts"]!["calibrations"]!["data"]!.ToJsonString());
 
-        dad.ClientSettings = Listing(Calibration("A", EngineHarness.Start.AddMinutes(-5)));
+        dad.ClientSettings = JsonNode.Parse(Listing(Calibration("A", EngineHarness.Start.AddMinutes(-5))).ToJsonString())!.AsObject();
         await h.FromAppAsync();
         Assert.Equal("accepted", Assert.Single(Shared(h))!["status"]!.GetValue<string>());
         Assert.NotEqual(before, h.Engine.BundleChanges(h.Patient.Id, 0, null)!["parts"]!["calibrations"]!["data"]!.ToJsonString());
