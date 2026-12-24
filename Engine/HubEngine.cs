@@ -402,6 +402,7 @@ public sealed partial class HubEngine : BackgroundService
             rt.State.UpdateFetchSettings(settings.Values);
             foreach (var device in devices) rt.State.NoteCalibration(device.ClientSettings); // Fork: before any device's alarms wait after one
             await GuardAsync("Meal reminders", patientId, () => ShareMealsAsync(patientId, devices, rt.State), ct); // Fork: one list for all the patient's devices
+            await GuardAsync("Calibrations", patientId, () => ShareCalibrationsAsync(devices, rt.State), ct); // Fork: a calibration shows on every device
             if (refresh)
             {
                 var before = rt.State.LatestReading?.At; // Fork: a newer reading the refresh finds is new data.

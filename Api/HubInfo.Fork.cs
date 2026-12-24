@@ -49,5 +49,11 @@ public static partial class HubInfo
 
     [SuppressMessage("Performance", "CA1810:Initialize reference type static fields inline",
         Justification = "Adds the fork's features to the list in HubInfo.cs without changing its line.")]
-    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users, BundleChanges, Tapbacks, DeviceNames, QuickSnooze, Meals];
+    /// <summary>
+    /// The CGM calibrations the patient's devices sent show on all of them: the bundle's
+    /// "calibrations" part, from each device's "lfCalibrations" client setting.
+    /// </summary>
+    public const string Calibrations = "calibrations";
+
+    static HubInfo() => Features = [.. Features, WatchLink, WatchInvite, Users, BundleChanges, Tapbacks, DeviceNames, QuickSnooze, Meals, Calibrations];
 }

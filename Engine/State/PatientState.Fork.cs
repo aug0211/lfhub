@@ -38,6 +38,13 @@ public sealed partial class PatientState
     internal void KeepMealsPart(System.Text.Json.Nodes.JsonObject meals) => KeepBundlePart("meals", meals);
 
     /// <summary>
+    /// Fork: the bundle's "calibrations" part: the CGM calibrations the patient's devices sent in the
+    /// last day and where each stands, for all of them to show (HubEngine.CalibrationSharing.Fork.cs).
+    /// </summary>
+    internal void KeepCalibrationsPart(System.Text.Json.Nodes.JsonObject calibrations) =>
+        KeepBundlePart("calibrations", calibrations);
+
+    /// <summary>
     /// Fork: this copy of the patient's state, new whenever the hub starts following them, as after a
     /// restart: a version counts only with the copy it came from.
     /// </summary>
