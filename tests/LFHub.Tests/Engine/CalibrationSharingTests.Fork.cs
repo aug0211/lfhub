@@ -80,6 +80,39 @@ public class CalibrationSharingTests
     }
 
     [Fact]
+    public async Task StatusChangesAndWarnings_ArePassedOn_WellFormedOnesOnly()
+    {
+        var h = new EngineHarness();
+        var at = EngineHarness.Start.AddMinutes(-20);
+        var calibration = Calibration("A", at);
+        calibration["events"] = new JsonArray(
+            new JsonObject { ["status"] = "sent", ["at"] = Unix(at.AddMinutes(1)), ["local"] = true },
+            new JsonObject { ["status"] = "queued", ["at"] = Unix(at.AddMinutes(2)), ["local"] = false },
+            new JsonObject { ["status"] = "accepted", ["at"] = Unix(at.AddMinutes(4)), ["reason"] = "ok", ["local"] = false },
+            new JsonObject { ["status"] = "applied", ["at"] = Unix(at.AddMinutes(5)) },
+            new JsonObject { ["status"] = "queued" });
+        calibration["flags"] = new JsonArray(
+            new JsonObject { ["id"] = "changing", ["title"] = "BG is changing", ["detail"] = "It moved 12 in 15 min.", ["blocks"] = false },
+            new JsonObject { ["id"] = "x" });
+        Phone(h, "Dad", Listing(calibration));
+        Phone(h, "Mom", Listing(Calibration("B", at.AddMinutes(5))));
+        await StartAsync(h);
+
+        var shared = Shared(h);
+        var events = shared[0]!["events"]!.AsArray();
+        Assert.Equal(3, events.Count);
+        Assert.Equal("sent", events[0]!["status"]!.GetValue<string>());
+        Assert.True(events[0]!["local"]!.GetValue<bool>());
+        Assert.Equal("ok", events[2]!["reason"]!.GetValue<string>());
+        Assert.False(events[2]!["local"]!.GetValue<bool>());
+        var flag = Assert.Single(shared[0]!["flags"]!.AsArray())!;
+        Assert.Equal("BG is changing", flag["title"]!.GetValue<string>());
+        Assert.Equal("It moved 12 in 15 min.", flag["detail"]!.GetValue<string>());
+        Assert.Empty(shared[1]!["events"]!.AsArray());
+        Assert.Empty(shared[1]!["flags"]!.AsArray());
+    }
+
+    [Fact]
     public async Task StatusChange_MovesThePart_AndTheSameListLeavesIt()
     {
         var h = new EngineHarness();

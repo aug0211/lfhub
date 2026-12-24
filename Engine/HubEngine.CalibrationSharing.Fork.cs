@@ -8,7 +8,8 @@ namespace LFHub.Engine;
 /// Fork: a CGM calibration sent from one device shows as a calibration on all of the patient's
 /// devices. Trio answers only the device that sent it, so that device lists its calibrations of the
 /// last day, with where each stands, in the <see cref="CalibrationsKey"/> client setting, as
-/// <c>[{"id", "at" (the finger stick, Unix seconds), "mgdl", "status", "statusAt", "sentAt"}]</c>.
+/// <c>[{"id", "at" (the finger stick, Unix seconds), "mgdl", "status", "statusAt", "sentAt"}]</c>,
+/// each with its status changes (<c>"events"</c>) and the warnings its sender saw (<c>"flags"</c>).
 /// The hub joins the lists into the bundle's "calibrations" part, with who sent each. The hub only
 /// passes them on: it sends no calibration and judges none.
 /// </summary>
@@ -83,8 +84,58 @@ public sealed partial class HubEngine
             ["status"] = status,
             ["statusAt"] = statusAt,
             ["sentAt"] = sentAt,
+            ["events"] = CalibrationEvents(listed["events"]),
+            ["flags"] = CalibrationFlags(listed["flags"]),
         };
     }
+
+    /// The most status changes or warnings passed on with one calibration.
+    private const int MaxCalibrationDetails = 12;
+
+    /// A calibration's status changes, <c>[{"status", "at", "reason", "local"}]</c>: those that are well formed.
+    private static JsonArray CalibrationEvents(JsonNode? node)
+    {
+        var events = new JsonArray();
+        if (node is not JsonArray listed) return events;
+        foreach (var item in listed.Take(MaxCalibrationDetails))
+        {
+            if (item is not JsonObject e || ShortText(e["status"], 20) is not { } status
+                || !CalibrationStatuses.Contains(status)
+                || Swift.Dbl(e["at"]) is not (> 0 and < 4_102_444_800 and var at))
+                continue;
+            var copy = new JsonObject { ["status"] = status, ["at"] = at, ["local"] = Swift.Dbl(e["local"]) is 1 };
+            if (ShortText(e["reason"], 300) is { } reason) copy["reason"] = reason;
+            events.Add((JsonNode)copy);
+        }
+        return events;
+    }
+
+    /// The warnings a calibration was sent with, <c>[{"id", "title", "detail", "blocks"}]</c>.
+    private static JsonArray CalibrationFlags(JsonNode? node)
+    {
+        var flags = new JsonArray();
+        if (node is not JsonArray listed) return flags;
+        foreach (var item in listed.Take(MaxCalibrationDetails))
+        {
+            if (item is not JsonObject f || ShortText(f["id"], 40) is not { } id
+                || ShortText(f["title"], 160) is not { } title)
+                continue;
+            flags.Add((JsonNode)new JsonObject
+            {
+                ["id"] = id,
+                ["title"] = title,
+                ["detail"] = ShortText(f["detail"], 500) ?? "",
+                ["blocks"] = Swift.Dbl(f["blocks"]) is 1,
+            });
+        }
+        return flags;
+    }
+
+    /// A text of at most <paramref name="limit"/> characters, and not empty; else null.
+    private static string? ShortText(JsonNode? node, int limit) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) && text.Length > 0 && text.Length <= limit
+            ? text
+            : null;
 
     /// Keeps the bundle's "calibrations" part for this pass; it ends the open apps' long polls when it changed.
     private Task ShareCalibrationsAsync(List<Device> devices, PatientState state)
