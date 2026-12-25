@@ -307,7 +307,8 @@ public static class AlarmEvaluator
         if (readings.Count >= 2)
         {
             var delta = latest - readings[^2].Sgv;
-            deltaText = delta < 0 ? DisplayUnits(delta, mmol) : "+" + DisplayUnits(delta, mmol);
+            deltaText = data.IsAcrossSensors(readings[^2], readings[^1]) ? SensorChange.NoDeltaText // Fork: none from one of Trio's sensors to the other
+                : delta < 0 ? DisplayUnits(delta, mmol) : "+" + DisplayUnits(delta, mmol);
         }
         return $"{bgText} {DirectionArrow(direction)} {deltaText}";
     }

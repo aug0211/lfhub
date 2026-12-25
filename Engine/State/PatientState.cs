@@ -608,6 +608,7 @@ public sealed partial class PatientState : IDisposable
 
             if (CgmState(view, settings) is { } cgm) snapshot["cgmSensorState"] = CgmSensorState.Summary(cgm.Name, cgm.Date, settings);
             snapshot["showRenewalOverlay"] = false;
+            if (SensorChange.IsBetween(bg[^2].Date, latest.Date, SensorChangedAt)) snapshot["noDelta"] = true; // Fork: none from one of Trio's sensors to the other
             Put(snapshot, "iob", s.Iob);
             Put(snapshot, "cob", s.Cob);
             Put(snapshot, "projected", s.Projected);
@@ -630,7 +631,7 @@ public sealed partial class PatientState : IDisposable
             if (_profile is { DefaultProfile.Length: > 0 } p) snapshot["profileName"] = p.DefaultProfile;
             if (settings.DownloadTreatments)
             {
-                PutPositive(snapshot, "sageInsertTime", _treatments.SageInsertTime);
+                PutPositive(snapshot, "sageInsertTime", SageInsertTime); // Fork: of the sensor Trio loops from
                 PutPositive(snapshot, "cageInsertTime", _treatments.CageInsertTime);
                 PutPositive(snapshot, "iageInsertTime", _treatments.IageInsertTime(settings));
             }
@@ -679,7 +680,7 @@ public sealed partial class PatientState : IDisposable
                 ActiveTempTargetEnd = Utc(tempTargets.LastOrDefault(t => t.Date <= now && t.EndDate > now)?.ScheduledEndDate),
                 RecBolus = s.RecBolus,
                 Cob = s.Cob,
-                SageInsertTime = settings.DownloadTreatments ? Utc(_treatments.SageInsertTime) : null,
+                SageInsertTime = settings.DownloadTreatments ? Utc(SageInsertTime) : null, // Fork: of the sensor Trio loops from
                 PumpInsertTime = settings.DownloadTreatments ? Utc(_treatments.CageInsertTime) : null,
                 LatestPumpVolume = s.PumpVolume,
                 Iob = s.Iob,
@@ -693,6 +694,7 @@ public sealed partial class PatientState : IDisposable
                 Calibration = CalibrationCheckFor(settings, nowUtc), // Fork
                 SmoothingOn = smoothingOn, // Fork
                 SmoothingKnown = SmoothingKnown(now, bg), // Fork
+                SensorChangedAt = Utc(SensorChangedAt), // Fork: no drop or rise from one sensor to the other
             };
         }
     }

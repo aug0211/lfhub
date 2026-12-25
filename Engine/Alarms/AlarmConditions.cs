@@ -154,7 +154,10 @@ internal sealed class FastDropCondition : IAlarmCondition
         var dropLimit = data.ToDisplayPrecision(drop);
         var r = data.BgReadings.TakeLast(n + 1).ToList();
         for (var i = 1; i <= n; i++)
+        {
+            if (data.IsAcrossSensors(r[i - 1], r[i])) return false; // Fork: a step between two sensors is no drop
             if (data.ToDisplayPrecision(r[i - 1].Sgv - r[i].Sgv) < dropLimit) return false;
+        }
         return true;
     }
 }
@@ -172,7 +175,10 @@ internal sealed class FastRiseCondition : IAlarmCondition
         var riseLimit = data.ToDisplayPrecision(rise);
         var r = data.BgReadings.TakeLast(n + 1).ToList();
         for (var i = 1; i <= n; i++)
+        {
+            if (data.IsAcrossSensors(r[i - 1], r[i])) return false; // Fork: a step between two sensors is no rise
             if (data.ToDisplayPrecision(r[i].Sgv - r[i - 1].Sgv) < riseLimit) return false;
+        }
         return true;
     }
 }

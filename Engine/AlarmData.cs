@@ -53,8 +53,17 @@ public sealed record AlarmData
     /// Trio's sgvKind. When it cannot, the check uses what it last knew (UrgentLow.Remember).
     /// </summary>
     public bool SmoothingKnown { get; init; }
+    /// <summary>
+    /// Fork: when Trio last changed the sensor it loops from; null when it never did. The step from a
+    /// reading before it to one from it on is no change in glucose (<see cref="SensorChange"/>).
+    /// </summary>
+    public DateTime? SensorChangedAt { get; init; }
     /// The unit the BG alarms compare in: true for mmol/L, false for mg/dL.
     public bool Mmol { get; init; }
+
+    /// <summary>Fork: whether the step from <paramref name="previous"/> to <paramref name="newest"/> goes from one of Trio's sensors to the other.</summary>
+    public bool IsAcrossSensors(GlucoseValue previous, GlucoseValue newest) =>
+        SensorChange.IsBetween(previous.Date, newest.Date, SensorChangedAt);
 
     /// Rounds a mg/dL value to the precision shown in the alarm's unit, so a
     /// threshold and a reading that display the same compare equal.

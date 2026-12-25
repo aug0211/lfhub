@@ -204,6 +204,7 @@ internal sealed partial class DeviceStatusState
     {
         Device = Swift.Str(ds, "device") ?? "";
         NoteSmoothing(openaps); // Fork: whether Trio smooths glucose, even from a failed loop
+        NoteSensors(openaps); // Fork: the Dexcom G6 sensor Trio loops from
         if (Swift.Has(openaps, "failureReason")) return;
 
         var suggested = Swift.Obj(openaps, "suggested");

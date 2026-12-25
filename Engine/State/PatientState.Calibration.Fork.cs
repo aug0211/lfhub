@@ -55,7 +55,7 @@ public sealed partial class PatientState
             Carbs = treatments.Carbs,
             Presets = treatments.Presets,
             ExerciseTreatment = treatments.ExerciseTreatment,
-            SensorStart = _treatments.SageInsertTime > 0 ? Swift.FromUnix(_treatments.SageInsertTime) : null,
+            SensorStart = SageInsertTime > 0 ? Swift.FromUnix(SageInsertTime) : null,
             ProfileIsf = _profile?.IsfMgdl(nowUtc, settings.TimeZone), // only tells mmol/L from mg/dL, so any device's zone does
             LastCalibration = _lastCalibration,
         }, nowUtc);
