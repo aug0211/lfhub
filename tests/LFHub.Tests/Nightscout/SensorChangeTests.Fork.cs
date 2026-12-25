@@ -24,7 +24,7 @@ public partial class DexcomShareTests
         var openaps = new JsonObject();
         if (sensors)
         {
-            var cgm = new JsonObject { ["active"] = "8L4CWX", ["backup"] = "8LW6JL", ["backupReady"] = true };
+            var cgm = new JsonObject { ["active"] = "8L4CWX", ["secondary"] = "8LW6JL", ["secondaryReady"] = true };
             if (activeSince is { } since) cgm["activeSince"] = IsoMs(since);
             if (activeSessionStart is { } start) cgm["activeSessionStart"] = IsoMs(start);
             openaps["cgmSensors"] = cgm;
