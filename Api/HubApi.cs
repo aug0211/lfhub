@@ -61,11 +61,12 @@ public static partial class HubApi
         // Every request body is limited; an alarm export is a few KB.
         app.Use(async (ctx, next) =>
         {
+            var limit = DevBuild.BodyLimit(ctx.Request.Path) ?? MaxBodyBytes; // Fork: a development build is far larger
             if (ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
-                size.MaxRequestBodySize = MaxBodyBytes;
-            if (ctx.Request.ContentLength > MaxBodyBytes)
+                size.MaxRequestBodySize = limit;
+            if (ctx.Request.ContentLength > limit)
             {
-                await Results.Problem($"the request body is larger than {MaxBodyBytes / 1024} KB", statusCode: 413)
+                await Results.Problem($"the request body is larger than {limit / 1024} KB", statusCode: 413)
                     .ExecuteAsync(ctx);
                 return;
             }

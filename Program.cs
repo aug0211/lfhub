@@ -74,4 +74,6 @@ if (!TimeZoneInfo.TryFindSystemTimeZoneById("America/New_York", out _))
 app.UseResponseCompression();
 HubApi.Map(app, Required("LFHUB_SETUP_TOKEN"),
     builder.Configuration["LFHUB_STATUS_KEY"] is { Length: > 0 } statusKey ? statusKey : null, allowPrivateSources);
+// Fork: a development build of LoopFollow from its GitHub build, installed from a link (DevBuild).
+DevBuild.Map(app, builder.Configuration["LFHUB_DEVBUILD_TOKEN"], builder.Configuration["LFHUB_DEVBUILD_LINK"]);
 app.Run();
