@@ -2,7 +2,6 @@ using System.Net;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace LFHub.Api;
@@ -55,8 +54,12 @@ public static partial class DevBuild
         {
             try
             {
-                return File.Exists(metaFile) && File.Exists(ipa)
-                    ? JsonSerializer.Deserialize<Meta>(File.ReadAllText(metaFile))
+                if (!File.Exists(metaFile) || !File.Exists(ipa)) return null;
+                // One value a line, in the record's order; the hub is built without reflection,
+                // so not as JSON.
+                var lines = File.ReadAllLines(metaFile);
+                return lines.Length >= 7 && long.TryParse(lines[5], out var at) && long.TryParse(lines[6], out var size)
+                    ? new Meta(lines[0], lines[1], lines[2], lines[3], lines[4], at, size)
                     : null;
             }
             catch
@@ -117,7 +120,8 @@ public static partial class DevBuild
                 }
                 File.Move(arriving, ipa, overwrite: true);
                 var meta = new Meta(bundle, version, build, commit, "LoopFollow", time.GetUtcNow().ToUnixTimeSeconds(), bytes);
-                File.WriteAllText(metaFile, JsonSerializer.Serialize(meta));
+                File.WriteAllLines(metaFile,
+                    [meta.Bundle, meta.Version, meta.Build, meta.Commit, meta.Title, meta.At.ToString(), meta.Bytes.ToString()]);
                 log.LogInformation("Development build {Version} ({Build}) of {Commit} stored, {Megabytes} MB",
                     version, build, commit, bytes / (1024 * 1024));
                 await ctx.Response.WriteAsync($"stored {bytes}\n");
