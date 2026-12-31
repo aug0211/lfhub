@@ -15,7 +15,8 @@ namespace LFHub.Api;
 /// one on the dyno's own disk, so it is gone when the dyno restarts and the build is then run again.
 /// GET /dev/install/{code} is the page with the install button, for the holder of the link code
 /// (LFHUB_DEVBUILD_LINK); the manifest and the build itself are under it. With either setting
-/// unset, none of these exist.
+/// unset, none of these exist. With <c>kind=mac</c> the upload is the Mac app, zipped, which the
+/// page offers beside the iPhone's with the command that installs it.
 /// </para>
 /// </summary>
 public static partial class DevBuild
@@ -26,8 +27,12 @@ public static partial class DevBuild
     /// The largest build taken. LoopFollow's is some 130 MB.
     public const long MaxBytes = 400L * 1024 * 1024;
 
+    /// <param name="Title">The app's name, as its file on a Mac is called.</param>
     /// <param name="At">When it arrived, Unix seconds.</param>
     public sealed record Meta(string Bundle, string Version, string Build, string Commit, string Title, long At, long Bytes);
+
+    public const string IPhone = "ios";
+    public const string Mac = "mac";
 
     /// The cap on a request's body where it is this upload's; null for every other request.
     public static long? BodyLimit(PathString path) => path.Equals(UploadPath) ? MaxBytes : null;
@@ -35,14 +40,19 @@ public static partial class DevBuild
     [GeneratedRegex(@"^[A-Za-z0-9.\-]{1,120}$")]
     private static partial Regex Plain();
 
+    /// An app's name: as `Plain`, and spaces.
+    [GeneratedRegex(@"^[A-Za-z0-9.\- ]{1,60}$")]
+    private static partial Regex Name();
+
     public static void Map(WebApplication app, string? uploadToken, string? linkCode, string? directory = null)
     {
         if (string.IsNullOrEmpty(uploadToken) || string.IsNullOrEmpty(linkCode)) return;
         var time = app.Services.GetRequiredService<TimeProvider>();
         var log = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("LFHub.DevBuild");
         var dir = directory ?? Path.Combine(Path.GetTempPath(), "lfhub-devbuild");
-        var ipa = Path.Combine(dir, "app.ipa");
-        var metaFile = Path.Combine(dir, "meta.json");
+        // Each kind's newest build and what it is.
+        string BuildFile(string kind) => Path.Combine(dir, kind == Mac ? "mac.zip" : "app.ipa");
+        string AboutFile(string kind) => Path.Combine(dir, kind == Mac ? "mac.txt" : "meta.json");
         var gate = new SemaphoreSlim(1, 1);
         // Wrong tokens and codes, across the hub, so neither can be guessed at speed.
         var wrong = new SlidingWindowLimiter<string>(10, TimeSpan.FromMinutes(1), time);
@@ -50,11 +60,12 @@ public static partial class DevBuild
         bool Same(string? given, string secret) => given is not null
             && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(secret));
 
-        Meta? Read()
+        Meta? Read(string kind = IPhone)
         {
+            var metaFile = AboutFile(kind);
             try
             {
-                if (!File.Exists(metaFile) || !File.Exists(ipa)) return null;
+                if (!File.Exists(metaFile) || !File.Exists(BuildFile(kind))) return null;
                 // One value a line, in the record's order; the hub is built without reflection,
                 // so not as JSON.
                 var lines = File.ReadAllLines(metaFile);
@@ -84,7 +95,12 @@ public static partial class DevBuild
             var q = ctx.Request.Query;
             string bundle = q["bundle"].ToString(), version = q["version"].ToString(), build = q["build"].ToString(),
                 commit = q["commit"].ToString();
-            if (!Plain().IsMatch(bundle) || !Plain().IsMatch(version) || !Plain().IsMatch(build) || !Plain().IsMatch(commit))
+            var kind = q["kind"].ToString() == Mac ? Mac : IPhone;
+            var title = q["app"].ToString() is { Length: > 0 } named ? named : "LoopFollow";
+            var ipa = BuildFile(kind);
+            var metaFile = AboutFile(kind);
+            if (!Plain().IsMatch(bundle) || !Plain().IsMatch(version) || !Plain().IsMatch(build) || !Plain().IsMatch(commit)
+                || !Name().IsMatch(title))
             {
                 ctx.Response.StatusCode = 400;
                 await ctx.Response.WriteAsync("bundle, version, build and commit are needed, in letters, digits, dots and dashes\n");
@@ -119,11 +135,11 @@ public static partial class DevBuild
                     return;
                 }
                 File.Move(arriving, ipa, overwrite: true);
-                var meta = new Meta(bundle, version, build, commit, "LoopFollow", time.GetUtcNow().ToUnixTimeSeconds(), bytes);
+                var meta = new Meta(bundle, version, build, commit, title, time.GetUtcNow().ToUnixTimeSeconds(), bytes);
                 File.WriteAllLines(metaFile,
                     [meta.Bundle, meta.Version, meta.Build, meta.Commit, meta.Title, meta.At.ToString(), meta.Bytes.ToString()]);
-                log.LogInformation("Development build {Version} ({Build}) of {Commit} stored, {Megabytes} MB",
-                    version, build, commit, bytes / (1024 * 1024));
+                log.LogInformation("Development build ({Kind}) {Version} ({Build}) of {Commit} stored, {Megabytes} MB",
+                    kind, version, build, commit, bytes / (1024 * 1024));
                 await ctx.Response.WriteAsync($"stored {bytes}\n");
             }
             catch (Exception e)
@@ -143,22 +159,41 @@ public static partial class DevBuild
             if (Refuse(code) is { } no) return no;
             ctx.Response.Headers.CacheControl = "no-store";
             var meta = Read();
-            if (meta is null)
+            var mac = Read(Mac);
+            if (meta is null && mac is null)
                 return Results.Content(Page("No build is waiting",
                     "<p>The hub has no development build right now. It keeps one until it restarts, about once a day. Run the build again, then reload this page.</p>"),
                     "text/html; charset=utf-8");
-            var manifest = $"https://{ctx.Request.Host}/dev/install/{Uri.EscapeDataString(code)}/manifest.plist";
-            var link = "itms-services://?action=download-manifest&url=" + Uri.EscapeDataString(manifest);
-            var eastern = TimeZoneInfo.TryFindSystemTimeZoneById("America/New_York", out var zone)
-                ? TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(meta.At), zone).ToString("MMM d, h:mm tt") + " ET"
-                : DateTimeOffset.FromUnixTimeSeconds(meta.At).ToString("MMM d, HH:mm") + " UTC";
-            var body = $"""
-                <p class="v">{WebUtility.HtmlEncode(meta.Version)} ({WebUtility.HtmlEncode(meta.Build)})</p>
-                <p>Commit {WebUtility.HtmlEncode(meta.Commit)} · built {WebUtility.HtmlEncode(eastern)} · {meta.Bytes / (1024 * 1024)} MB</p>
-                <p><a class="b" href="{WebUtility.HtmlEncode(link)}">Install on this iPhone</a></p>
-                <p class="s">Open this page in Safari on the iPhone. After tapping Install, the app updates on the Home Screen; the watch gets its copy from the iPhone.</p>
+            var under = $"https://{ctx.Request.Host}/dev/install/{Uri.EscapeDataString(code)}";
+            string When(Meta m) => TimeZoneInfo.TryFindSystemTimeZoneById("America/New_York", out var zone)
+                ? TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(m.At), zone).ToString("MMM d, h:mm tt") + " ET"
+                : DateTimeOffset.FromUnixTimeSeconds(m.At).ToString("MMM d, HH:mm") + " UTC";
+            string Summary(Meta m) => $"""
+                <p class="v">{WebUtility.HtmlEncode(m.Version)} ({WebUtility.HtmlEncode(m.Build)})</p>
+                <p>Commit {WebUtility.HtmlEncode(m.Commit)} · built {WebUtility.HtmlEncode(When(m))} · {m.Bytes / (1024 * 1024)} MB</p>
                 """;
-            return Results.Content(Page("LoopFollow development build", body), "text/html; charset=utf-8");
+            var body = new StringBuilder();
+            if (meta is not null)
+            {
+                var link = "itms-services://?action=download-manifest&url=" + Uri.EscapeDataString(under + "/manifest.plist");
+                body.Append($"""
+                    <h2>iPhone</h2>
+                    {Summary(meta)}
+                    <p><a class="b" href="{WebUtility.HtmlEncode(link)}">Install on this iPhone</a></p>
+                    <p class="s">Open this page in Safari on the iPhone. After tapping Install, the app updates on the Home Screen; the watch gets its copy from the iPhone.</p>
+                    """);
+            }
+            if (mac is not null)
+            {
+                body.Append($"""
+                    <h2>Mac</h2>
+                    {Summary(mac)}
+                    <p class="s">On the Mac, paste this into Terminal. It closes {WebUtility.HtmlEncode(mac.Title)}, puts the new copy in Applications and opens it.</p>
+                    <pre>{WebUtility.HtmlEncode(MacCommand(mac, under + "/mac.zip"))}</pre>
+                    <p class="s">Or <a href="{WebUtility.HtmlEncode(under + "/mac.zip")}">download the zip</a>; a copy downloaded in a browser has to be allowed under System Settings, Privacy &amp; Security before it opens.</p>
+                    """);
+            }
+            return Results.Content(Page("LoopFollow development build", body.ToString()), "text/html; charset=utf-8");
         });
 
         app.MapGet("/dev/install/{code}/manifest.plist", (string code, HttpContext ctx) =>
@@ -175,9 +210,23 @@ public static partial class DevBuild
             if (Refuse(code) is { } no) return no;
             return Read() is null
                 ? Results.NotFound()
-                : Results.File(ipa, "application/octet-stream", "LoopFollow.ipa", enableRangeProcessing: true);
+                : Results.File(BuildFile(IPhone), "application/octet-stream", "LoopFollow.ipa", enableRangeProcessing: true);
+        });
+
+        app.MapGet("/dev/install/{code}/mac.zip", (string code) =>
+        {
+            if (Refuse(code) is { } no) return no;
+            return Read(Mac) is null
+                ? Results.NotFound()
+                : Results.File(BuildFile(Mac), "application/zip", "LoopFollow-mac.zip", enableRangeProcessing: true);
         });
     }
+
+    /// What installs the Mac app from Terminal: a download made there is not held back as one made
+    /// in a browser is.
+    public static string MacCommand(Meta mac, string zipUrl) =>
+        $"osascript -e 'quit app \"{mac.Title}\"'; curl -fL '{zipUrl}' -o /tmp/lf-mac.zip && rm -rf '/Applications/{mac.Title}.app' "
+        + $"&& ditto -x -k /tmp/lf-mac.zip /Applications && open '/Applications/{mac.Title}.app'";
 
     /// The manifest iOS reads to install a build from a link.
     public static string Manifest(Meta meta, string ipaUrl) => $"""
@@ -216,7 +265,8 @@ public static partial class DevBuild
         <title>{{WebUtility.HtmlEncode(title)}}</title>
         <style>
         body{font:17px -apple-system,system-ui,sans-serif;background:#0b0c0f;color:#eef1f5;margin:0;padding:32px 22px;max-width:520px}
-        h1{font-size:24px;margin:0 0 14px} p{line-height:1.45;color:#c3c9d2} .v{font-size:20px;color:#fff;margin:0 0 4px}
+        h1{font-size:24px;margin:0 0 14px} h2{font-size:19px;margin:30px 0 8px;color:#fff} p{line-height:1.45;color:#c3c9d2}
+        pre{white-space:pre-wrap;word-break:break-all;background:#161a20;border:1px solid #2a303a;border-radius:10px;padding:12px;font:13px ui-monospace,Menlo,monospace;color:#dfe5ee;user-select:all} .v{font-size:20px;color:#fff;margin:0 0 4px}
         .b{display:block;text-align:center;background:#30d158;color:#04140a;font-weight:600;padding:15px;border-radius:14px;text-decoration:none;margin:22px 0}
         .s{font-size:14px;color:#8e97a3}
         </style></head><body><h1>{{WebUtility.HtmlEncode(title)}}</h1>

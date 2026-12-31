@@ -127,6 +127,51 @@ public sealed class DevBuildApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task TheMacBuild_IsOfferedBesideTheIPhones()
+    {
+        var mac = Build(3000);
+        var answer = await Put(Query.Replace("build=97", "build=55") + "&kind=mac&app=Loop%20Follow", Upload, mac);
+        Assert.Contains($"stored {mac.Length}", await answer.Content.ReadAsStringAsync(Ct));
+
+        // The Mac's alone: its section, and no iPhone button.
+        var page = await (await _client.GetAsync($"/dev/install/{Link}", Ct)).Content.ReadAsStringAsync(Ct);
+        Assert.Contains("<h2>Mac</h2>", page);
+        Assert.Contains("9.1.0 (55)", page);
+        Assert.Contains("/Applications/Loop Follow.app", page);
+        Assert.DoesNotContain("itms-services", page);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync($"/dev/install/{Link}/app.ipa", Ct)).StatusCode);
+
+        var file = await _client.GetAsync($"/dev/install/{Link}/mac.zip", Ct);
+        Assert.Equal(mac, await file.Content.ReadAsByteArrayAsync(Ct));
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync("/dev/install/wrong/mac.zip", Ct)).StatusCode);
+
+        // With the iPhone's too, both show, each its own build.
+        var phone = Build(5000);
+        await Put(Query, Upload, phone);
+        page = await (await _client.GetAsync($"/dev/install/{Link}", Ct)).Content.ReadAsStringAsync(Ct);
+        Assert.Contains("<h2>iPhone</h2>", page);
+        Assert.Contains("<h2>Mac</h2>", page);
+        Assert.Equal(phone, await (await _client.GetAsync($"/dev/install/{Link}/app.ipa", Ct)).Content.ReadAsByteArrayAsync(Ct));
+        Assert.Equal(mac, await (await _client.GetAsync($"/dev/install/{Link}/mac.zip", Ct)).Content.ReadAsByteArrayAsync(Ct));
+    }
+
+    [Fact]
+    public async Task AnAppsName_MayNotCarryACommand()
+    {
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Put(Query + "&kind=mac&app=" + Uri.EscapeDataString("x'; rm -rf ~"), Upload, Build())).StatusCode);
+    }
+
+    [Fact]
+    public void TheMacCommand_InstallsFromTheLink()
+    {
+        var command = DevBuild.MacCommand(new DevBuild.Meta("b", "9.1.0", "55", "abc", "Loop Follow", 0, 1), "https://hub.example/dev/install/c/mac.zip");
+        Assert.Contains("curl -fL 'https://hub.example/dev/install/c/mac.zip'", command);
+        Assert.Contains("ditto -x -k /tmp/lf-mac.zip /Applications", command);
+        Assert.Contains("open '/Applications/Loop Follow.app'", command);
+    }
+
+    [Fact]
     public void OnlyTheUpload_MayBeLarge()
     {
         Assert.Equal(DevBuild.MaxBytes, DevBuild.BodyLimit("/dev/build"));
