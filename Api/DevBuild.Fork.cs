@@ -33,6 +33,8 @@ public static partial class DevBuild
 
     public const string IPhone = "ios";
     public const string Mac = "mac";
+    /// Trio's iPhone build, sent with <c>slot=trio</c>, kept apart from LoopFollow's.
+    public const string Trio = "trio";
 
     /// The cap on a request's body where it is this upload's; null for every other request.
     public static long? BodyLimit(PathString path) => path.Equals(UploadPath) ? MaxBytes : null;
@@ -51,8 +53,8 @@ public static partial class DevBuild
         var log = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("LFHub.DevBuild");
         var dir = directory ?? Path.Combine(Path.GetTempPath(), "lfhub-devbuild");
         // Each kind's newest build and what it is.
-        string BuildFile(string kind) => Path.Combine(dir, kind == Mac ? "mac.zip" : "app.ipa");
-        string AboutFile(string kind) => Path.Combine(dir, kind == Mac ? "mac.txt" : "meta.json");
+        string BuildFile(string kind) => Path.Combine(dir, kind == Mac ? "mac.zip" : kind == Trio ? "trio.ipa" : "app.ipa");
+        string AboutFile(string kind) => Path.Combine(dir, kind == Mac ? "mac.txt" : kind == Trio ? "trio.txt" : "meta.json");
         var gate = new SemaphoreSlim(1, 1);
         // Wrong tokens and codes, across the hub, so neither can be guessed at speed.
         var wrong = new SlidingWindowLimiter<string>(10, TimeSpan.FromMinutes(1), time);
@@ -95,8 +97,8 @@ public static partial class DevBuild
             var q = ctx.Request.Query;
             string bundle = q["bundle"].ToString(), version = q["version"].ToString(), build = q["build"].ToString(),
                 commit = q["commit"].ToString();
-            var kind = q["kind"].ToString() == Mac ? Mac : IPhone;
-            var title = q["app"].ToString() is { Length: > 0 } named ? named : "LoopFollow";
+            var kind = q["slot"].ToString() == Trio ? Trio : q["kind"].ToString() == Mac ? Mac : IPhone;
+            var title = q["app"].ToString() is { Length: > 0 } named ? named : kind == Trio ? "Trio" : "LoopFollow";
             var ipa = BuildFile(kind);
             var metaFile = AboutFile(kind);
             if (!Plain().IsMatch(bundle) || !Plain().IsMatch(version) || !Plain().IsMatch(build) || !Plain().IsMatch(commit)
@@ -160,7 +162,8 @@ public static partial class DevBuild
             ctx.Response.Headers.CacheControl = "no-store";
             var meta = Read();
             var mac = Read(Mac);
-            if (meta is null && mac is null)
+            var trio = Read(Trio);
+            if (meta is null && mac is null && trio is null)
                 return Results.Content(Page("No build is waiting",
                     "<p>The hub has no development build right now. It keeps one until it restarts, about once a day. Run the build again, then reload this page.</p>"),
                     "text/html; charset=utf-8");
@@ -177,7 +180,7 @@ public static partial class DevBuild
             {
                 var link = "itms-services://?action=download-manifest&url=" + Uri.EscapeDataString(under + "/manifest.plist");
                 body.Append($"""
-                    <h2>iPhone</h2>
+                    <h2>LoopFollow · iPhone</h2>
                     {Summary(meta)}
                     <p><a class="b" href="{WebUtility.HtmlEncode(link)}">Install on this iPhone</a></p>
                     <p class="s">Open this page in Safari on the iPhone. After tapping Install, the app updates on the Home Screen; the watch gets its copy from the iPhone.</p>
@@ -186,14 +189,24 @@ public static partial class DevBuild
             if (mac is not null)
             {
                 body.Append($"""
-                    <h2>Mac</h2>
+                    <h2>LoopFollow · Mac</h2>
                     {Summary(mac)}
                     <p class="s">On the Mac, paste this into Terminal. It closes {WebUtility.HtmlEncode(mac.Title)}, puts the new copy in Applications and opens it.</p>
                     <pre>{WebUtility.HtmlEncode(MacCommand(mac, under + "/mac.zip"))}</pre>
                     <p class="s">Or <a href="{WebUtility.HtmlEncode(under + "/mac.zip")}">download the zip</a>; a copy downloaded in a browser has to be allowed under System Settings, Privacy &amp; Security before it opens.</p>
                     """);
             }
-            return Results.Content(Page("LoopFollow development build", body.ToString()), "text/html; charset=utf-8");
+            if (trio is not null)
+            {
+                var link = "itms-services://?action=download-manifest&url=" + Uri.EscapeDataString(under + "/trio.plist");
+                body.Append($"""
+                    <h2>Trio · iPhone</h2>
+                    {Summary(trio)}
+                    <p><a class="b" href="{WebUtility.HtmlEncode(link)}">Install Trio on this iPhone</a></p>
+                    <p class="s">Open this page in Safari on the iPhone that runs Trio. The watch gets its copy from the iPhone.</p>
+                    """);
+            }
+            return Results.Content(Page("Development builds", body.ToString()), "text/html; charset=utf-8");
         });
 
         app.MapGet("/dev/install/{code}/manifest.plist", (string code, HttpContext ctx) =>
@@ -211,6 +224,23 @@ public static partial class DevBuild
             return Read() is null
                 ? Results.NotFound()
                 : Results.File(BuildFile(IPhone), "application/octet-stream", "LoopFollow.ipa", enableRangeProcessing: true);
+        });
+
+        app.MapGet("/dev/install/{code}/trio.plist", (string code, HttpContext ctx) =>
+        {
+            if (Refuse(code) is { } no) return no;
+            if (Read(Trio) is not { } meta) return Results.NotFound();
+            ctx.Response.Headers.CacheControl = "no-store";
+            var url = $"https://{ctx.Request.Host}/dev/install/{Uri.EscapeDataString(code)}/trio.ipa";
+            return Results.Content(Manifest(meta, url), "text/xml; charset=utf-8");
+        });
+
+        app.MapGet("/dev/install/{code}/trio.ipa", (string code) =>
+        {
+            if (Refuse(code) is { } no) return no;
+            return Read(Trio) is null
+                ? Results.NotFound()
+                : Results.File(BuildFile(Trio), "application/octet-stream", "Trio.ipa", enableRangeProcessing: true);
         });
 
         app.MapGet("/dev/install/{code}/mac.zip", (string code) =>

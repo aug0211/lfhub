@@ -135,7 +135,7 @@ public sealed class DevBuildApiTests : IAsyncLifetime
 
         // The Mac's alone: its section, and no iPhone button.
         var page = await (await _client.GetAsync($"/dev/install/{Link}", Ct)).Content.ReadAsStringAsync(Ct);
-        Assert.Contains("<h2>Mac</h2>", page);
+        Assert.Contains("· Mac</h2>", page);
         Assert.Contains("9.1.0 (55)", page);
         Assert.Contains("/Applications/Loop Follow.app", page);
         Assert.DoesNotContain("itms-services", page);
@@ -149,10 +149,33 @@ public sealed class DevBuildApiTests : IAsyncLifetime
         var phone = Build(5000);
         await Put(Query, Upload, phone);
         page = await (await _client.GetAsync($"/dev/install/{Link}", Ct)).Content.ReadAsStringAsync(Ct);
-        Assert.Contains("<h2>iPhone</h2>", page);
-        Assert.Contains("<h2>Mac</h2>", page);
+        Assert.Contains("LoopFollow · iPhone</h2>", page);
+        Assert.Contains("· Mac</h2>", page);
         Assert.Equal(phone, await (await _client.GetAsync($"/dev/install/{Link}/app.ipa", Ct)).Content.ReadAsByteArrayAsync(Ct));
         Assert.Equal(mac, await (await _client.GetAsync($"/dev/install/{Link}/mac.zip", Ct)).Content.ReadAsByteArrayAsync(Ct));
+    }
+
+    [Fact]
+    public async Task TriosBuild_IsKeptApartFromLoopFollows()
+    {
+        var phone = Build(5000);
+        await Put(Query, Upload, phone);
+        var trio = Build(4000);
+        var answer = await Put(Query.Replace("build=97", "build=12") + "&slot=trio&app=Trio", Upload, trio);
+        Assert.Contains($"stored {trio.Length}", await answer.Content.ReadAsStringAsync(Ct));
+
+        var page = await (await _client.GetAsync($"/dev/install/{Link}", Ct)).Content.ReadAsStringAsync(Ct);
+        Assert.Contains("LoopFollow · iPhone</h2>", page);
+        Assert.Contains("Trio · iPhone</h2>", page);
+        Assert.Contains("trio.plist", page);
+
+        // Each its own build.
+        Assert.Equal(phone, await (await _client.GetAsync($"/dev/install/{Link}/app.ipa", Ct)).Content.ReadAsByteArrayAsync(Ct));
+        Assert.Equal(trio, await (await _client.GetAsync($"/dev/install/{Link}/trio.ipa", Ct)).Content.ReadAsByteArrayAsync(Ct));
+        var manifest = await (await _client.GetAsync($"/dev/install/{Link}/trio.plist", Ct)).Content.ReadAsStringAsync(Ct);
+        Assert.Contains("/trio.ipa", manifest);
+        Assert.Contains("<string>Trio</string>", manifest);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync("/dev/install/wrong/trio.ipa", Ct)).StatusCode);
     }
 
     [Fact]
