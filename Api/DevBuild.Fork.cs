@@ -1,3 +1,4 @@
+using LFHub.Db;
 using System.Net;
 using System.Security;
 using System.Security.Cryptography;
@@ -12,7 +13,8 @@ namespace LFHub.Api;
 /// Developer setting for frequent complication updates, which a TestFlight build does not.
 /// <para>
 /// PUT /dev/build takes the build with the upload token (LFHUB_DEVBUILD_TOKEN) and keeps the newest
-/// one on the dyno's own disk, so it is gone when the dyno restarts and the build is then run again.
+/// one on the dyno's own disk, which a restart empties, and a copy in the database (DevBuildVault)
+/// from which it is brought back after one, unless the database has no room for it.
 /// GET /dev/install/{code} is the page with the install button, for the holder of the link code
 /// (LFHUB_DEVBUILD_LINK); the manifest and the build itself are under it. With either setting
 /// unset, none of these exist. With <c>kind=mac</c> the upload is the Mac app, zipped, which the
@@ -46,7 +48,10 @@ public static partial class DevBuild
     [GeneratedRegex(@"^[A-Za-z0-9.\- ]{1,60}$")]
     private static partial Regex Name();
 
-    public static void Map(WebApplication app, string? uploadToken, string? linkCode, string? directory = null)
+    /// With a `vault`, each build is also kept in the database, and after a restart, which empties
+    /// the disk, brought back from it.
+    public static void Map(WebApplication app, string? uploadToken, string? linkCode, string? directory = null,
+        DevBuildVault? vault = null)
     {
         if (string.IsNullOrEmpty(uploadToken) || string.IsNullOrEmpty(linkCode)) return;
         var time = app.Services.GetRequiredService<TimeProvider>();
@@ -56,6 +61,36 @@ public static partial class DevBuild
         string BuildFile(string kind) => Path.Combine(dir, kind == Mac ? "mac.zip" : kind == Trio ? "trio.ipa" : "app.ipa");
         string AboutFile(string kind) => Path.Combine(dir, kind == Mac ? "mac.txt" : kind == Trio ? "trio.txt" : "meta.json");
         var gate = new SemaphoreSlim(1, 1);
+        // Set while builds are brought back from the database after a start.
+        var restoring = vault is not null;
+        if (vault is not null)
+        {
+            app.Lifetime.ApplicationStarted.Register(() => _ = Task.Run(async () =>
+            {
+                await gate.WaitAsync();
+                try
+                {
+                    await vault.EnsureAsync();
+                    Directory.CreateDirectory(dir);
+                    foreach (var slot in DevBuildVault.Slots)
+                    {
+                        if (File.Exists(BuildFile(slot)) && File.Exists(AboutFile(slot))) continue;
+                        if (await vault.RestoreAsync(slot, BuildFile(slot)) is not { } about) continue;
+                        File.WriteAllText(AboutFile(slot), about);
+                        log.LogInformation("Development build ({Kind}) brought back from the database", slot);
+                    }
+                }
+                catch (Exception e)
+                {
+                    log.LogWarning("Development builds not brought back from the database: {Why}", e.Message);
+                }
+                finally
+                {
+                    restoring = false;
+                    gate.Release();
+                }
+            }));
+        }
         // Wrong tokens and codes, across the hub, so neither can be guessed at speed.
         var wrong = new SlidingWindowLimiter<string>(10, TimeSpan.FromMinutes(1), time);
 
@@ -138,8 +173,30 @@ public static partial class DevBuild
                 }
                 File.Move(arriving, ipa, overwrite: true);
                 var meta = new Meta(bundle, version, build, commit, title, time.GetUtcNow().ToUnixTimeSeconds(), bytes);
-                File.WriteAllLines(metaFile,
-                    [meta.Bundle, meta.Version, meta.Build, meta.Commit, meta.Title, meta.At.ToString(), meta.Bytes.ToString()]);
+                string[] lines = [meta.Bundle, meta.Version, meta.Build, meta.Commit, meta.Title, meta.At.ToString(), meta.Bytes.ToString()];
+                File.WriteAllLines(metaFile, lines);
+                if (vault is not null)
+                {
+                    // Kept in the database too, unless that would crowd it; the build is on disk either way.
+                    try
+                    {
+                        var why = await vault.SaveAsync(kind, ipa, string.Join('\n', lines) + "\n", async () =>
+                        {
+                            // A line now and then, so the platform does not take the wait for a stall.
+                            await ctx.Response.WriteAsync("saving\n");
+                            await ctx.Response.Body.FlushAsync();
+                        });
+                        await ctx.Response.WriteAsync(why is null
+                            ? "kept across restarts\n"
+                            : $"not kept across restarts: {why}\n");
+                        if (why is not null) log.LogWarning("Development build ({Kind}) not kept in the database: {Why}", kind, why);
+                    }
+                    catch (Exception e)
+                    {
+                        log.LogWarning("Development build ({Kind}) not kept in the database: {Why}", kind, e.Message);
+                        await ctx.Response.WriteAsync("not kept across restarts: the database refused it\n");
+                    }
+                }
                 log.LogInformation("Development build ({Kind}) {Version} ({Build}) of {Commit} stored, {Megabytes} MB",
                     kind, version, build, commit, bytes / (1024 * 1024));
                 await ctx.Response.WriteAsync($"stored {bytes}\n");
@@ -164,8 +221,9 @@ public static partial class DevBuild
             var mac = Read(Mac);
             var trio = Read(Trio);
             if (meta is null && mac is null && trio is null)
-                return Results.Content(Page("No build is waiting",
-                    "<p>The hub has no development build right now. It keeps one until it restarts, about once a day. Run the build again, then reload this page.</p>"),
+                return Results.Content(restoring
+                    ? Page("Builds are coming back", "<p>The hub has just restarted and is bringing its development builds back. Reload this page in a minute.</p>")
+                    : Page("No build is waiting", "<p>The hub has no development build right now. Run the build again, then reload this page.</p>"),
                     "text/html; charset=utf-8");
             var under = $"https://{ctx.Request.Host}/dev/install/{Uri.EscapeDataString(code)}";
             string When(Meta m) => TimeZoneInfo.TryFindSystemTimeZoneById("America/New_York", out var zone)
