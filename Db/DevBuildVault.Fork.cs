@@ -18,7 +18,20 @@ public sealed class DevBuildVault(NpgsqlDataSource db, long limit = DevBuildVaul
     /// A build is kept in rows of this size, so none of it is in memory whole.
     public const int PieceBytes = 1024 * 1024;
 
+    /// What the database's plan allows, past which it takes no more writes.
+    public const long Capacity = 1024L * 1024 * 1024;
+
     public static readonly string[] Slots = ["ios", "mac", "trio"];
+
+    /// The limit this vault saves under.
+    public long SaveLimit => limit;
+
+    /// How much the whole database holds now.
+    public async Task<long> SizeAsync(CancellationToken ct = default)
+    {
+        await using var size = db.CreateCommand("SELECT pg_database_size(current_database())");
+        return (long)(await size.ExecuteScalarAsync(ct))!;
+    }
 
     /// One table a slot, named here and nowhere taken from a request.
     private static string Table(string slot) => slot switch
@@ -58,9 +71,7 @@ public sealed class DevBuildVault(NpgsqlDataSource db, long limit = DevBuildVaul
             await clear.ExecuteNonQueryAsync(ct);
 
         var bytes = new FileInfo(file).Length;
-        long used;
-        await using (var size = db.CreateCommand("SELECT pg_database_size(current_database())"))
-            used = (long)(await size.ExecuteScalarAsync(ct))!;
+        var used = await SizeAsync(ct);
         if (used + bytes > limit)
             return $"the database holds {used / (1024 * 1024)} MB, and with this build would pass {limit / (1024 * 1024)} MB";
 

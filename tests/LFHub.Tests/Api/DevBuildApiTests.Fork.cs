@@ -195,6 +195,19 @@ public sealed class DevBuildApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public void TheDatabaseLine_GivesSizeAgainstCapacity_AndWhetherBuildsAreKept()
+    {
+        const long mb = 1024 * 1024;
+        var room = DevBuild.DatabaseLine(212 * mb, 1024 * mb, 650 * mb);
+        Assert.Contains("Database: 212 MB of 1,024 MB (20%)", room);
+        Assert.Contains("kept across restarts while it stays under 650 MB", room);
+
+        var full = DevBuild.DatabaseLine(700 * mb, 1024 * mb, 650 * mb);
+        Assert.Contains("Database: 700 MB of 1,024 MB (68%)", full);
+        Assert.Contains("not kept across restarts", full);
+    }
+
+    [Fact]
     public void OnlyTheUpload_MayBeLarge()
     {
         Assert.Equal(DevBuild.MaxBytes, DevBuild.BodyLimit("/dev/build"));

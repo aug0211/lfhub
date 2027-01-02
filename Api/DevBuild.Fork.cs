@@ -213,17 +213,31 @@ public static partial class DevBuild
             }
         });
 
-        app.MapGet("/dev/install/{code}", (string code, HttpContext ctx) =>
+        app.MapGet("/dev/install/{code}", async (string code, HttpContext ctx) =>
         {
             if (Refuse(code) is { } no) return no;
             ctx.Response.Headers.CacheControl = "no-store";
+            // At the foot of the page: how full the database is, measured now.
+            var foot = "";
+            if (vault is not null)
+            {
+                try
+                {
+                    foot = DatabaseLine(await vault.SizeAsync(ctx.RequestAborted), DevBuildVault.Capacity, vault.SaveLimit);
+                }
+                catch (Exception e)
+                {
+                    log.LogWarning("Database size not read for the install page: {Why}", e.Message);
+                    foot = "<p class=\"s d\">Database size: could not be read just now.</p>";
+                }
+            }
             var meta = Read();
             var mac = Read(Mac);
             var trio = Read(Trio);
             if (meta is null && mac is null && trio is null)
                 return Results.Content(restoring
-                    ? Page("Builds are coming back", "<p>The hub has just restarted and is bringing its development builds back. Reload this page in a minute.</p>")
-                    : Page("No build is waiting", "<p>The hub has no development build right now. Run the build again, then reload this page.</p>"),
+                    ? Page("Builds are coming back", "<p>The hub has just restarted and is bringing its development builds back. Reload this page in a minute.</p>" + foot)
+                    : Page("No build is waiting", "<p>The hub has no development build right now. Run the build again, then reload this page.</p>" + foot),
                     "text/html; charset=utf-8");
             var under = $"https://{ctx.Request.Host}/dev/install/{Uri.EscapeDataString(code)}";
             string When(Meta m) => TimeZoneInfo.TryFindSystemTimeZoneById("America/New_York", out var zone)
@@ -264,6 +278,7 @@ public static partial class DevBuild
                     <p class="s">Open this page in Safari on the iPhone that runs Trio. The watch gets its copy from the iPhone.</p>
                     """);
             }
+            body.Append(foot);
             return Results.Content(Page("Development builds", body.ToString()), "text/html; charset=utf-8");
         });
 
@@ -310,6 +325,18 @@ public static partial class DevBuild
         });
     }
 
+    /// The line at the foot of the install page: the database's size against what its plan allows,
+    /// and whether a build can still be kept in it.
+    public static string DatabaseLine(long used, long capacity, long saveLimit)
+    {
+        const long mb = 1024 * 1024;
+        var percent = capacity > 0 ? used * 100 / capacity : 0;
+        var room = used < saveLimit
+            ? $"Builds are kept across restarts while it stays under {saveLimit / mb:N0} MB."
+            : $"It is past {saveLimit / mb:N0} MB, so new builds are not kept across restarts.";
+        return $"<p class=\"s d\">Database: {used / mb:N0} MB of {capacity / mb:N0} MB ({percent}%). {room}</p>";
+    }
+
     /// What installs the Mac app from Terminal: a download made there is not held back as one made
     /// in a browser is.
     public static string MacCommand(Meta mac, string zipUrl) =>
@@ -354,7 +381,8 @@ public static partial class DevBuild
         <style>
         body{font:17px -apple-system,system-ui,sans-serif;background:#0b0c0f;color:#eef1f5;margin:0;padding:32px 22px;max-width:520px}
         h1{font-size:24px;margin:0 0 14px} h2{font-size:19px;margin:30px 0 8px;color:#fff} p{line-height:1.45;color:#c3c9d2}
-        pre{white-space:pre-wrap;word-break:break-all;background:#161a20;border:1px solid #2a303a;border-radius:10px;padding:12px;font:13px ui-monospace,Menlo,monospace;color:#dfe5ee;user-select:all} .v{font-size:20px;color:#fff;margin:0 0 4px}
+        pre{white-space:pre-wrap;word-break:break-all;background:#161a20;border:1px solid #2a303a;border-radius:10px;padding:12px;font:13px ui-monospace,Menlo,monospace;color:#dfe5ee;user-select:all}
+        .d{margin-top:40px;padding-top:14px;border-top:1px solid #2a303a} .v{font-size:20px;color:#fff;margin:0 0 4px}
         .b{display:block;text-align:center;background:#30d158;color:#04140a;font-weight:600;padding:15px;border-radius:14px;text-decoration:none;margin:22px 0}
         .s{font-size:14px;color:#8e97a3}
         </style></head><body><h1>{{WebUtility.HtmlEncode(title)}}</h1>
