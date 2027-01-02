@@ -4,7 +4,7 @@ using Npgsql;
 namespace LFHub.Tests.Db;
 
 /// Fork: DevBuildVault against a real Postgres (see PostgresFixture).
-public class DevBuildVaultTests(PostgresFixture db) : IClassFixture<PostgresFixture>, IDisposable
+public sealed class DevBuildVaultTests(PostgresFixture db) : IClassFixture<PostgresFixture>, IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("lfhub-vault-tests-").FullName;
 
